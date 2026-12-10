@@ -11,6 +11,19 @@ import * as api from './api.js'
 import * as db from './db.js'
 import * as fileStore from './fileStore.js'
 import { loadScript } from './lazyLoad.js'
+import { icon, hydrateIcons } from './icons.js'
+import { fileKind } from './fileKinds.js'
+import { BrowserView } from './browserView.js'
+
+const PHONE = window.matchMedia('(max-width: 768px)')
+
+function parentFolder(path) {
+  return path.slice(0, path.lastIndexOf('/')) || '/'
+}
+
+function joinPath(folder, name) {
+  return folder === '/' ? `/${name}` : `${folder}/${name}`
+}
 
 class PDriveApp {
   constructor() {
@@ -24,12 +37,17 @@ class PDriveApp {
     this.pendingOpenPath = null
     this._deepLinkOpened = false
     this.favorites = new Set()
+    this.currentFolder = this.folderFromHash() || '/'
+    this.filesReady = false
+    this._savedSnapshot = null
+    this._route = window.location.hash
 
     this.initDOM()
     this.initPWA()
     this.initConnectivityTracking()
     this.initDeepLinks()
     this.loadFavorites()
+    this.showFolderTitle()
     this.renderHomeView()
     if (this.isLooperRoute()) this.openLooper()
     this.initAuth()
@@ -37,6 +55,8 @@ class PDriveApp {
 
   // ----- DOM Setup --------------------------------------------------
   initDOM() {
+    hydrateIcons(document)
+    this.appEl = document.getElementById('app')
     this.loginModal = document.getElementById('loginModal')
     this.loginInput = document.getElementById('loginInput')
     this.loginSubmit = document.getElementById('loginSubmit')
@@ -71,26 +91,58 @@ class PDriveApp {
     this.fileOfflineBtn = document.getElementById('fileOfflineBtn')
     this.fileCopyLinkBtn = document.getElementById('fileCopyLinkBtn')
     this.fileFavBtn = document.getElementById('fileFavBtn')
-    this.homeView = document.getElementById('homeView')
+    this.newMenu = document.getElementById('newMenu')
+    this.fileMenu = document.getElementById('fileMenu')
+    this.browser = new BrowserView(this.editorContainer, {
+      list: path => fileStore.listFiles(path),
+      starred: () => [...this.favorites].sort((a, b) =>
+        this.fileNameFromPath(a).localeCompare(this.fileNameFromPath(b))),
+      isReady: () => this.filesReady,
+      isOnline: () => this.isOnline,
+      openFile: path => this.openFile(path),
+      openFolder: path => this.showFolder(path),
+      menu: (node, x, y) => this.showContextMenu(node, x, y),
+      create: button => this.openMenuFrom(this.newMenu, button),
+    })
     this.statusIndicator = document.getElementById('statusIndicator')
 
     document.getElementById('toggleMobileDrawer').addEventListener('click', () => {
       this.sidebar.classList.toggle('open')
     })
 
-    // On mobile, tapping the main view closes the explorer drawer.
-    this.editorContainer.addEventListener('click', () => {
-      if (window.matchMedia('(max-width: 768px)').matches) {
-        this.sidebar.classList.remove('open')
-      }
+    document.getElementById('scrim').addEventListener('click', () => this.sidebar.classList.remove('open'))
+
+    document.getElementById('backBtn').addEventListener('click', () => {
+      this.showFolder(this.appEl.dataset.view === 'browse' ? parentFolder(this.currentFolder) : this.currentFolder)
     })
+    this.breadcrumbPath.addEventListener('click', e => {
+      const crumb = e.target.closest('[data-folder]')
+      if (crumb) this.showFolder(crumb.dataset.folder)
+    })
+    document.querySelectorAll('[data-nav-files]').forEach(btn =>
+      btn.addEventListener('click', () => this.showFolder('/')))
+    document.querySelectorAll('[data-nav-looper]').forEach(btn =>
+      btn.addEventListener('click', () => this.openLooper()))
+    document.querySelectorAll('[data-new-menu]').forEach(btn =>
+      btn.addEventListener('click', () => this.openMenuFrom(this.newMenu, btn)))
+    document.getElementById('fileMenuBtn').addEventListener('click', e =>
+      this.openMenuFrom(this.fileMenu, e.currentTarget))
+    for (const menu of [this.newMenu, this.fileMenu]) {
+      menu.addEventListener('click', () => this.hideMenus())
+    }
+
+    const themeSelect = document.getElementById('themeSelect')
+    themeSelect.value = window.pdriveTheme.choice()
+    themeSelect.addEventListener('change', () => window.pdriveTheme.set(themeSelect.value))
+    new MutationObserver(() => this.updateThemeColor())
+      .observe(document.documentElement, { attributeFilter: ['data-theme'] })
 
     document.getElementById('openServerSettingsBtn').addEventListener('click', () => {
       this.openServerSettings()
     })
 
     document.getElementById('brandHomeBtn').addEventListener('click', () => {
-      this.showHome()
+      this.showFolder('/')
     })
 
     document.getElementById('openLooperBtn').addEventListener('click', () => this.openLooper())
@@ -130,17 +182,18 @@ class PDriveApp {
     this.contextMenu.querySelectorAll('.ctx-item').forEach(btn => {
       btn.addEventListener('click', e => {
         const action = e.currentTarget.getAttribute('data-action')
-        this.hideContextMenu()
+        this.hideMenus()
         this.handleContextAction(action)
       })
     })
-    // Close the context menu when tapping/clicking anywhere outside it.
+    // Close menus when tapping/clicking anywhere outside them.
     // Uses pointerdown so it fires even when other handlers stop propagation
     // of the subsequent click event (e.g. tree node clicks).
     document.addEventListener('pointerdown', e => {
-      if (this.contextMenu.classList.contains('hidden')) return
-      if (this.contextMenu.contains(e.target)) return
-      this.hideContextMenu()
+      if (!e.target.closest('.context-menu')) this.hideMenus()
+    })
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') this.hideMenus()
     })
 
     this.serverUrlInput.addEventListener('keydown', e => {
@@ -152,6 +205,12 @@ class PDriveApp {
 
     this.treeView = new TreeView(this.treeContainer, {
       onSelectFile: filePath => this.openFile(filePath),
+      // On a phone the tree is a drawer, so folders just expand inside it.
+      onSelectFolder: path => {
+        if (PHONE.matches) return false
+        this.showFolder(path)
+        return true
+      },
       onContextMenu: (node, x, y) => this.showContextMenu(node, x, y),
       onMove: (path, newPath, isDir) => this.handleTreeMove(path, newPath, isDir),
       fetchChildren: async dirPath => {
@@ -196,13 +255,27 @@ class PDriveApp {
   //   #/file/<path> — plain in-app route (browser nav, back/forward).
   initDeepLinks() {
     this.pendingOpenPath = this.routeFromURL()?.path || null
-    window.addEventListener('hashchange', () => {
+    window.addEventListener('hashchange', async () => {
+      if (!(await this.okToLeave())) {
+        history.pushState(null, '', this._route || window.location.pathname)
+        return
+      }
+      this._route = window.location.hash
       if (this.isLooperRoute()) return this.openLooper()
       const route = this.parseRoute()
-      if (route && route.path !== this.activeFilePath) {
-        this.openFile(route.path)
-      }
+      if (!route) return this.showFolder(this.folderFromHash() || '/')
+      if (route.path !== this.activeFilePath) this.openFile(route.path)
     })
+  }
+
+  folderFromHash() {
+    const hash = window.location.hash
+    if (!hash.startsWith('#/folder/')) return null
+    try {
+      return hash.slice('#/folder'.length).split('/').map(s => decodeURIComponent(s)).join('/')
+    } catch {
+      return null
+    }
   }
 
   routeFromURL() {
@@ -233,16 +306,23 @@ class PDriveApp {
   }
 
   setRoute(filePath) {
+    this.navigate('#/file/' + this.encodeRoutePath(filePath))
+  }
+
+  // Adds a history entry so the browser's back button moves around the app.
+  navigate(hash, { replace = false } = {}) {
     // Stay on a /d/ deep link untouched: rewriting it would re-introduce the
     // manifest and break the URL-preserving "Add to Home screen" shortcut.
     if (window.location.pathname.startsWith('/d/')) return
-    const hash = filePath
-      ? '#/file/' + this.encodeRoutePath(filePath)
-      : window.location.pathname
-    history.replaceState(null, '', hash)
+    this._route = hash
+    if (window.location.hash === hash) return
+    const url = hash || window.location.pathname
+    if (replace) history.replaceState(null, '', url)
+    else history.pushState(null, '', url)
   }
 
   clearRoute() {
+    this._route = ''
     history.replaceState(null, '',
       window.location.pathname.startsWith('/d/') ? '/' : window.location.pathname)
   }
@@ -371,105 +451,135 @@ class PDriveApp {
   updateFavBtn() {
     if (!this.fileFavBtn) return
     const fav = !!this.activeFilePath && this.isFavorited(this.activeFilePath)
-    this.fileFavBtn.textContent = fav ? '★' : '☆'
-    this.fileFavBtn.title = fav ? 'Remove from favorites' : 'Star this file'
-  }
-
-  updateCtxFav() {
-    const el = document.getElementById('ctxFav')
-    if (!el || !this.ctxTarget) return
-    el.textContent = this.isFavorited(this.ctxTarget.path)
-      ? '★ Remove from Favorites'
-      : '⭐ Add to Favorites'
+    this.fileFavBtn.classList.toggle('is-starred', fav)
+    this.fileFavBtn.title = fav ? 'Remove star' : 'Star this file'
+    this.fileFavBtn.setAttribute('aria-label', this.fileFavBtn.title)
   }
 
   fileNameFromPath(filePath) {
     return String(filePath).split('/').filter(Boolean).pop() || filePath
   }
 
-  fileIcon(filename) {
-    const ext = filename.split('.').pop().toLowerCase()
-    switch (ext) {
-      case 'csv': return '📊'
-      case 'md': return '📝'
-      case 'png': case 'jpg': case 'jpeg': case 'gif': case 'svg': case 'webp': return '🖼️'
-      case 'pdf': return '📕'
-      case 'docx': return '📘'
-      case 'wav': case 'mp3': case 'flac': case 'ogg': case 'm4a': return '🎵'
-      case 'js': case 'json': case 'html': case 'css': case 'py': return '⚡'
-      default: return '📄'
-    }
-  }
-
-  // Make sure the home view element exists in the DOM (openFile may have
-  // replaced editorContainer's contents since it was last rendered).
-  ensureHomeView() {
-    if (!this.homeView || !this.editorContainer.contains(this.homeView)) {
-      this.editorContainer.innerHTML = '<div class="welcome-screen" id="homeView"></div>'
-      this.homeView = document.getElementById('homeView')
-    }
-    return this.homeView
-  }
-
+  // ----- Folder browser ---------------------------------------------
+  // Redraws the open folder. Does nothing while a file or the looper is open.
   renderHomeView() {
-    if (this.looperOpen) return
-    this.ensureHomeView()
-    if (!this.homeView) return
-    const favs = [...this.favorites].sort((a, b) =>
-      this.fileNameFromPath(a).localeCompare(this.fileNameFromPath(b)))
-
-    let body
-    if (favs.length === 0) {
-      body = `<p class="home-empty">No starred files yet — star a document to pin it here.</p>`
-    } else {
-      body = `<div class="fav-grid">${favs.map(p => {
-        const name = this.fileNameFromPath(p)
-        const folder = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '/'
-        return `
-          <button class="fav-card" data-path="${this.escapeHTML(p).replace(/"/g, '&quot;')}">
-            <span class="fav-icon">${this.fileIcon(name)}</span>
-            <span class="fav-name">${this.escapeHTML(name)}</span>
-            <span class="fav-folder">${this.escapeHTML(folder)}</span>
-            <span class="fav-unstar" title="Remove from favorites">★</span>
-          </button>`
-      }).join('')}</div>`
-    }
-
-    this.homeView.innerHTML = `
-      <div class="home-inner">
-        <h2 class="home-title">⭐ Starred files</h2>
-        ${body}
-      </div>`
-
-    this.homeView.querySelectorAll('.fav-card').forEach(card => {
-      card.addEventListener('click', e => {
-        e.stopPropagation()
-        if (e.target.classList.contains('fav-unstar')) {
-          const path = card.getAttribute('data-path')
-          this.favorites.delete(path)
-          this.saveFavorites()
-          this.updateFavBtn()
-          this.renderHomeView()
-        } else {
-          this.openFile(card.getAttribute('data-path'))
-        }
-      })
-    })
+    if (this.looperOpen || this.activeFilePath) return
+    this.browser.render(this.currentFolder)
   }
 
-  // Reset the workspace to the "no active file" state and show favorites.
-  showHome() {
+  async showFolder(path, { replace = false } = {}) {
+    if (this.isDirty() && !(await this.okToLeave())) return
     this.closeLooper()
-    this.activeFilePath = null
-    this.fileDeleteBtn.disabled = true
-    this.fileOfflineBtn.disabled = true
-    this.fileCopyLinkBtn.disabled = true
-    this.fileFavBtn.disabled = true
-    this.updateFavBtn()
-    this.updateBreadcrumb('/')
+    this.closeEditor()
+    this.currentFolder = path
+    this.navigate(path === '/' ? '' : '#/folder' + this.encodeRoutePath(path), { replace })
+    this.sidebar.classList.remove('open')
+    this.showFolderTitle()
+    this.treeView.activePath = path
+    this.treeView.refreshActiveHighlight()
     this.renderHomeView()
   }
 
+  // Back to the folder the last file was in, for when that file has gone.
+  showHome() {
+    this._savedSnapshot = null
+    this.showFolder(this.currentFolder, { replace: true })
+  }
+
+  // Lets the outgoing editor drop its document-level listeners and timers.
+  closeEditor() {
+    if (this.activeEditor && typeof this.activeEditor.destroy === 'function') {
+      try { this.activeEditor.destroy() } catch { /* ignore */ }
+    }
+    this.activeEditor = null
+    this.activeFilePath = null
+    this._savedSnapshot = null
+    this.setFileActionsEnabled(false)
+    this.updateFavBtn()
+  }
+
+  setFileActionsEnabled(enabled) {
+    for (const btn of [this.fileDeleteBtn, this.fileOfflineBtn, this.fileCopyLinkBtn, this.fileFavBtn]) {
+      btn.disabled = !enabled
+    }
+  }
+
+  // ----- Unsaved changes ---------------------------------------------
+  // Covers the editors whose content can be compared: text, notes and sheets.
+  editorSnapshot() {
+    const textarea = this.editorContainer.querySelector('#mdTextarea, #codeArea')
+    if (textarea) return textarea.value
+    const editor = this.activeEditor
+    return editor && typeof editor.serialize === 'function' ? editor.serialize() : null
+  }
+
+  isDirty() {
+    return this._savedSnapshot !== null && this.editorSnapshot() !== this._savedSnapshot
+  }
+
+  async okToLeave() {
+    if (!this.isDirty()) return true
+    const leave = await this.showConfirmAsync(
+      'Leave without saving?',
+      `Your changes to "${this.fileNameFromPath(this.activeFilePath)}" haven't been saved.`,
+      'Leave',
+      'Keep editing',
+    )
+    if (leave) this._savedSnapshot = null
+    return leave
+  }
+
+  // ----- Top bar -----------------------------------------------------
+  // `folders` are the paths of the ancestors to link to.
+  setTopbar({ view, kind, title, folders = [] }) {
+    this.appEl.dataset.view = view
+    this.appEl.className = `app-container k-${kind}`
+    const crumbs = folders.map(path => {
+      const name = path === '/' ? 'Files' : this.fileNameFromPath(path)
+      return `<button class="crumb" data-folder="${this.escapeHTML(path).replace(/"/g, '&quot;')}">${this.escapeHTML(name)}</button>`
+    })
+    this.breadcrumbPath.innerHTML = `
+      <h1>${this.escapeHTML(title)}</h1>
+      ${crumbs.length ? `<div class="crumbs">${crumbs.join('<span class="crumb-sep">/</span>')}</div>` : ''}`
+    document.getElementById('backBtn').classList.toggle('hidden', view !== 'file' && !folders.length)
+    document.title = title === 'Files' ? 'PDrive' : `${title} - PDrive`
+    this.updateThemeColor()
+  }
+
+  // Match the phone's status bar to the coloured top bar.
+  updateThemeColor() {
+    const color = getComputedStyle(this.appEl).getPropertyValue('--bar').trim()
+    document.querySelector('meta[name="theme-color"]').content = color
+  }
+
+  ancestors(path) {
+    const folders = []
+    for (let p = path; p !== '/';) {
+      p = parentFolder(p)
+      folders.unshift(p)
+    }
+    return folders
+  }
+
+  showFolderTitle() {
+    const path = this.currentFolder
+    this.setTopbar({
+      view: 'browse',
+      kind: 'folder',
+      title: path === '/' ? 'Files' : this.fileNameFromPath(path),
+      folders: this.ancestors(path),
+    })
+  }
+
+  updateBreadcrumb(filePath) {
+    this.currentFolder = parentFolder(filePath)
+    this.setTopbar({
+      view: 'file',
+      kind: fileKind(filePath),
+      title: this.fileNameFromPath(filePath),
+      folders: this.ancestors(filePath),
+    })
+  }
 
   initConnectivityTracking() {
     window.addEventListener('online', () => this.checkConnectivityAndSync())
@@ -534,14 +644,9 @@ class PDriveApp {
   }
 
   updateStatusIndicator() {
-    if (!this.statusIndicator) return
-    if (this.isOnline) {
-      this.statusIndicator.textContent = '🟢'
-      this.statusIndicator.title = 'Connected'
-    } else {
-      this.statusIndicator.textContent = '🔴'
-      this.statusIndicator.title = 'Offline'
-    }
+    this.statusIndicator.dataset.online = this.isOnline
+    this.statusIndicator.querySelector('.status-label').textContent = this.isOnline ? 'Connected' : 'Offline'
+    document.getElementById('offlinePill').classList.toggle('hidden', this.isOnline || !this.filesReady)
   }
 
   // ----- Auth Flow --------------------------------------------------
@@ -610,6 +715,8 @@ class PDriveApp {
 
   finishOfflineStartup(hasOfflineFiles) {
     this.isOnline = false
+    this.updateStatusIndicator()
+    this.filesReady = true
     this.updateStatusIndicator()
     if (this.looperOpen) return
     if (hasOfflineFiles) {
@@ -853,10 +960,12 @@ class PDriveApp {
   logout() {
     this.stopSyncRetry()
     api.setToken('')
-    this.activeFilePath = null
+    this.closeLooper()
+    this.closeEditor()
+    this.currentFolder = '/'
     this.clearRoute()
-    this.updateFavBtn()
-    this.editorContainer.innerHTML = '<div class="welcome-screen"><h2>Locked</h2></div>'
+    this.showFolderTitle()
+    this.editorContainer.innerHTML = ''
     this.showLogin()
   }
 
@@ -880,6 +989,14 @@ class PDriveApp {
       }
       this.treeView.offline = false
       this.treeView.setTreeData(rootNode)
+      this.filesReady = true
+      this.renderHomeView()
+      // A fresh listing has no subfolders yet, so refill the ones left open.
+      const open = [...this.treeView.expandedPaths].filter(p => p !== '/').sort((a, b) => a.length - b.length)
+      for (const path of open) {
+        if (this.treeView.getNodeByPath(this.treeView.treeData, path)) await this.treeView.fetchChildren(path)
+      }
+      if (open.length) this.treeView.render()
     } catch (err) {
       this.showToast('Error loading tree: ' + err.message)
     }
@@ -889,6 +1006,9 @@ class PDriveApp {
     const rootNode = { path: '/', name: 'Root', isDirectory: true, children: await this._offlineChildren('/') }
     this.treeView.offline = true
     this.treeView.setTreeData(rootNode)
+    if (rootNode.children.length) this.filesReady = true
+    this.updateStatusIndicator()
+    this.renderHomeView()
   }
 
   async _offlineChildren(path) {
@@ -907,22 +1027,14 @@ class PDriveApp {
   }
 
   async openLooper() {
-    if (this.looperOpen) return
-    this.looperOpen = true
-    if (this.activeEditor && typeof this.activeEditor.destroy === 'function') {
-      try { this.activeEditor.destroy() } catch { /* ignore */ }
-    }
-    this.activeEditor = null
-    this.activeFilePath = null
-    this.fileDeleteBtn.disabled = true
-    this.fileOfflineBtn.disabled = true
-    this.fileCopyLinkBtn.disabled = true
-    this.fileFavBtn.disabled = true
-    this.updateFavBtn()
     this.sidebar.classList.remove('open')
-    this.breadcrumbPath.innerHTML = '<span class="crumb">Looper</span>'
-    document.getElementById('activeFileActions').classList.add('hidden')
-    history.replaceState(null, '', '#/looper')
+    if (this.looperOpen) return
+    if (this.isDirty() && !(await this.okToLeave())) return
+    this.closeEditor()
+    this.looperOpen = true
+    this.setTopbar({ view: 'looper', kind: 'audio', title: 'Looper' })
+    this.editorContainer.innerHTML = ''
+    this.navigate('#/looper')
     const { LooperPage } = await import('./looper/looperPage.js')
     if (!this.looperOpen) return
     this.activeEditor = new LooperPage(this.editorContainer, {
@@ -936,12 +1048,7 @@ class PDriveApp {
   closeLooper() {
     if (!this.looperOpen) return
     this.looperOpen = false
-    document.getElementById('activeFileActions').classList.remove('hidden')
-    if (this.activeEditor && typeof this.activeEditor.destroy === 'function') {
-      try { this.activeEditor.destroy() } catch { /* ignore */ }
-    }
-    this.activeEditor = null
-    if (this.isLooperRoute()) this.clearRoute()
+    this.closeEditor()
   }
 
   // The looper works without ever logging in, so reaching the server for an
@@ -973,26 +1080,22 @@ class PDriveApp {
 
   // ----- Open / Edit Files ------------------------------------------
   async openFile(filePath) {
+    if (this.isDirty() && !(await this.okToLeave())) return
     this.closeLooper()
-    // Let the outgoing editor drop its document-level listeners/timers.
-    if (this.activeEditor && typeof this.activeEditor.destroy === 'function') {
-      try { this.activeEditor.destroy() } catch { /* ignore */ }
-    }
-    this.activeEditor = null
+    this.closeEditor()
     this.activeFilePath = filePath
     this.updateBreadcrumb(filePath)
     this.setRoute(filePath)
-    this.fileDeleteBtn.disabled = false
-    this.fileOfflineBtn.disabled = false
-    this.fileCopyLinkBtn.disabled = false
-    this.fileFavBtn.disabled = false
+    this.setFileActionsEnabled(true)
     this.updateFavBtn()
     this.sidebar.classList.remove('open')
+    this.treeView.activePath = filePath
+    this.treeView.refreshActiveHighlight()
     // Set offline button label
     fileStore.isMarkedOffline(filePath).then(offline => {
-      this.fileOfflineBtn.textContent = offline ? 'Online Only' : 'Offline'
+      this.setOfflineLabel(this.fileOfflineBtn, offline)
     })
-    this.editorContainer.innerHTML = '<div class="welcome-screen"><h3>Loading file...</h3></div>'
+    this.editorContainer.innerHTML = '<p class="browser-empty">Loading…</p>'
 
     try {
       if (AUDIO_EXTENSIONS.includes(filePath.split('.').pop().toLowerCase())) {
@@ -1008,29 +1111,26 @@ class PDriveApp {
       try {
         fileData = await fileStore.readFile(filePath)
       } catch (err) {
+        if (this.activeFilePath !== filePath) return
         if (!this.isOnline) {
           alert(err.message)
+          this.showHome()
           return
         }
         throw err
       }
 
+      // Another page may have been opened while this one loaded.
+      if (this.activeFilePath !== filePath) return
+
       const ext = filePath.split('.').pop().toLowerCase()
       const content = fileData.content
 
       if (fileData.type === 'too_large' || fileData.size > 12 * 1024 * 1024) {
-        const fileName = filePath.split('/').pop() || filePath
         this.editorContainer.innerHTML = `
-          <div class="welcome-screen">
-            <div class="welcome-card" style="text-align:center">
-              <h3>📄 ${this.escapeHTML(fileName)}</h3>
-              <p style="color:var(--text-muted);margin-top:12px">
-                This file is too large to display (${(fileData.size / 1024 / 1024).toFixed(1)} MB).
-                <br>Max display size: 12 MB.
-              </p>
-            </div>
-          </div>
-        `
+          <div class="browser-empty">
+            <p>This file is ${(fileData.size / 1024 / 1024).toFixed(1)} MB, which is too large to open here. The limit is 12 MB.</p>
+          </div>`
         return
       }
 
@@ -1069,18 +1169,24 @@ class PDriveApp {
         this.activeEditor = viewer
       } else {
         const textEd = new TextEditor(this.editorContainer, text => this.saveFile(text))
-        textEd.render(content, filePath)
+        textEd.render(content)
         this.activeEditor = textEd
       }
+      this._savedSnapshot = this.editorSnapshot()
     } catch (err) {
+      if (this.activeFilePath !== filePath) return
       alert('Failed to read file: ' + err.message)
+      this.showHome()
     }
   }
 
   async saveFile(content, encoding) {
     if (!this.activeFilePath) return
     try {
-      const { queued } = await fileStore.writeFile(this.activeFilePath, content, encoding)
+      const path = this.activeFilePath
+      const snapshot = this.editorSnapshot()
+      const { queued } = await fileStore.writeFile(path, content, encoding)
+      if (this.activeFilePath === path) this._savedSnapshot = snapshot
       if (queued) {
         this.showToast('Saved offline (will sync when connected)')
         this.loadOfflineTree()
@@ -1110,42 +1216,96 @@ class PDriveApp {
     this.activeEditor.save()
   }
 
-  updateBreadcrumb(filePath) {
-    const parts = filePath.split('/').filter(p => p)
-    let html = '<span class="crumb">Root</span>'
-    let current = ''
-    for (const part of parts) {
-      current += '/' + part
-      html += ` <span class="crumb-sep">/</span> <span class="crumb">${this.escapeHTML(part)}</span>`
-    }
-    this.breadcrumbPath.innerHTML = html
-  }
-
   // ----- Context Menu -----------------------------------------------
   async showContextMenu(node, x, y) {
     this.ctxTarget = node
-    // Update offline toggle label
-    const ctxOffline = document.getElementById('ctxOffline')
-    if (ctxOffline && !node.isDirectory) {
-      const isOffline = await fileStore.isMarkedOffline(node.path)
-      ctxOffline.textContent = isOffline ? '📥 Online Only' : '📥 Available Offline'
+    for (const id of ['ctxFav', 'ctxCopyLink', 'ctxOffline']) {
+      document.getElementById(id).classList.toggle('hidden', node.isDirectory)
     }
-    const ctxCopy = document.getElementById('ctxCopyLink')
-    if (ctxCopy) ctxCopy.style.display = node.isDirectory ? 'none' : 'block'
-    const ctxFav = document.getElementById('ctxFav')
-    if (ctxFav) {
-      ctxFav.style.display = node.isDirectory ? 'none' : 'block'
-      ctxFav.textContent = this.isFavorited(node.path)
-        ? '★ Remove from Favorites'
-        : '⭐ Add to Favorites'
+    if (!node.isDirectory) {
+      this.setOfflineLabel(document.getElementById('ctxOffline'), await fileStore.isMarkedOffline(node.path))
+      document.getElementById('ctxFav').querySelector('span').textContent =
+        this.isFavorited(node.path) ? 'Remove star' : 'Star'
     }
-    this.contextMenu.style.left = `${Math.min(x, window.innerWidth - 160)}px`
-    this.contextMenu.style.top = `${Math.min(y, window.innerHeight - 120)}px`
-    this.contextMenu.classList.remove('hidden')
+    this.openMenu(this.contextMenu, x, y)
   }
 
-  hideContextMenu() {
-    this.contextMenu.classList.add('hidden')
+  setOfflineLabel(button, offline) {
+    button.querySelector('span').textContent = offline ? 'Remove offline copy' : 'Keep offline'
+  }
+
+  // On phones the stylesheet turns every menu into a bottom sheet.
+  openMenu(menu, x, y) {
+    this.hideMenus()
+    menu.classList.remove('hidden')
+    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8))}px`
+    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8))}px`
+  }
+
+  openMenuFrom(menu, button) {
+    const box = button.getBoundingClientRect()
+    this.openMenu(menu, box.left, box.bottom + 6)
+  }
+
+  hideMenus() {
+    for (const menu of [this.contextMenu, this.newMenu, this.fileMenu]) menu.classList.add('hidden')
+  }
+
+  // ----- Move --------------------------------------------------------
+  showMoveModal(node) {
+    if (!this.isOnline) {
+      this.showToast("You can't move things while offline")
+      return
+    }
+    const from = parentFolder(node.path)
+    let current = from
+    const show = async path => {
+      current = path
+      let files
+      try {
+        files = (await api.listFiles(path)).files
+      } catch (err) {
+        this.showToast(`Couldn't load folders: ${err.message}`)
+        return
+      }
+      if (current !== path) return
+      const folders = files.filter(f => f.isDirectory && f.path !== node.path)
+      this.actionBody.innerHTML = `
+        <div class="picker-path">
+          <button class="icon-btn" data-up aria-label="Up one folder" ${path === '/' ? 'disabled' : ''}>${icon('up')}</button>
+          <strong>${path === '/' ? 'Files' : this.escapeHTML(this.fileNameFromPath(path))}</strong>
+        </div>
+        <div class="picker-list">${folders.map((f, i) =>
+          `<button data-index="${i}">${icon('folder')}<span>${this.escapeHTML(f.name)}</span></button>`).join('')
+          || '<p class="hint">No folders in here.</p>'}</div>`
+      this.actionBody.querySelector('[data-up]').onclick = () => show(parentFolder(path))
+      this.actionBody.querySelectorAll('[data-index]').forEach(btn => {
+        btn.onclick = () => show(folders[Number(btn.dataset.index)].path)
+      })
+      this.actionFooter.innerHTML = `<button class="btn btn-primary" ${path === from ? 'disabled' : ''}>Move here</button>`
+      this.actionFooter.firstElementChild.onclick = () => {
+        if (files.some(f => f.name === node.name)) {
+          this.showToast(`There's already a "${node.name}" in that folder`)
+          return
+        }
+        this.actionModal.classList.add('hidden')
+        this.handleTreeMove(node.path, joinPath(path, node.name), node.isDirectory)
+      }
+    }
+    this.actionTitle.textContent = `Move "${node.name}"`
+    this.actionBody.innerHTML = '<p class="hint">Loading…</p>'
+    this.actionFooter.innerHTML = ''
+    this.actionModal.classList.remove('hidden')
+    show(from)
+  }
+
+  // Keep the open folder valid when it, or a folder above it, moves or goes.
+  // Pass null as newPath when it was deleted.
+  followFolder(oldPath, newPath) {
+    if (this.currentFolder !== oldPath && !this.currentFolder.startsWith(oldPath + '/')) return
+    const folder = newPath ? newPath + this.currentFolder.slice(oldPath.length) : parentFolder(oldPath)
+    if (this.activeFilePath || this.looperOpen) this.currentFolder = folder
+    else this.showFolder(folder, { replace: true })
   }
 
   async handleContextAction(action) {
@@ -1173,6 +1333,7 @@ class PDriveApp {
         try {
           await api.moveItem(node.path, newPath)
           this.moveFavoritePath(node.path, newPath, isDir)
+          if (isDir) this.followFolder(node.path, newPath)
           if (this.activeFilePath === node.path) {
             this.activeFilePath = newPath
             this.updateBreadcrumb(newPath)
@@ -1184,6 +1345,8 @@ class PDriveApp {
           alert('Rename failed: ' + err.message)
         }
       })
+    } else if (action === 'move') {
+      this.showMoveModal(node)
     } else if (action === 'duplicate') {
       await this.duplicateItem(node)
     } else if (action === 'delete') {
@@ -1194,10 +1357,8 @@ class PDriveApp {
             this.showToast('Delete queued (will sync when connected)')
           }
           this.removeFavoriteForPath(node.path, isDir)
-          if (this.activeFilePath === node.path) {
-            this.clearRoute()
-            this.showHome()
-          }
+          if (isDir) this.followFolder(node.path, null)
+          if (this.activeFilePath === node.path) this.showHome()
           if (this.isOnline) {
             await this.loadTree()
           } else {
@@ -1288,11 +1449,12 @@ class PDriveApp {
       alert('Cannot move while offline — connect to the server first')
       return
     }
-    this.hideContextMenu()
+    this.hideMenus()
     try {
       await api.moveItem(oldPath, newPath)
       this.showToast('Item moved')
       this.moveFavoritePath(oldPath, newPath, isDir)
+      if (isDir) this.followFolder(oldPath, newPath)
       if (this.activeFilePath === oldPath) {
         this.activeFilePath = newPath
         this.updateBreadcrumb(newPath)
@@ -1314,22 +1476,36 @@ class PDriveApp {
   }
 
   // ----- File Operation Modals --------------------------------------
+  // New things start in the open folder. The path stays editable.
+  newItemPrefix() {
+    if (this.currentFolder === '/') return ''
+    return this.escapeHTML(this.currentFolder.slice(1) + '/').replace(/"/g, '&quot;')
+  }
+
+  focusAtEnd(input) {
+    if (!input) return
+    input.focus()
+    input.setSelectionRange(input.value.length, input.value.length)
+  }
+
   showNewFileModal() {
-    this.actionTitle.textContent = '📄 New File'
+    this.actionTitle.textContent = 'New file'
     this.actionBody.innerHTML = `
       <div class="input-group">
-        <label>File path / name (relative to root)</label>
-        <input type="text" id="newFileInput" placeholder="e.g. document.pdf, notes/ideas.md" />
+        <label for="newFileInput">Name</label>
+        <input type="text" id="newFileInput" value="${this.newItemPrefix()}" placeholder="ideas.md" autocapitalize="off" />
       </div>
       <div class="input-group">
-        <label>File Type Preset</label>
+        <label for="newFileTypeSelect">Type</label>
         <select id="newFileTypeSelect" class="form-input">
-          <option value="custom">Blank Text / Custom Extension (.txt, .md, .js, etc.)</option>
-          <option value="pdf">PDF Document (.pdf)</option>
-          <option value="image">Image File (.png)</option>
+          <option value="custom">Use the ending I type</option>
+          <option value="md">Note (.md)</option>
+          <option value="csv">Spreadsheet (.csv)</option>
+          <option value="pdf">PDF (.pdf)</option>
+          <option value="image">Image (.png)</option>
         </select>
       </div>`
-    this.actionFooter.innerHTML = `<button class="btn btn-primary" id="confirmNewFileBtn">Create File</button>`
+    this.actionFooter.innerHTML = `<button class="btn btn-primary" id="confirmNewFileBtn">Create file</button>`
     this.actionModal.classList.remove('hidden')
 
     const fileInput = document.getElementById('newFileInput');
@@ -1355,8 +1531,9 @@ class PDriveApp {
 
     document.getElementById('confirmNewFileBtn').onclick = async () => {
       let name = fileInput.value.trim()
-      if (!name) return
+      if (!name || name.endsWith('/')) return
       const preset = typeSelect.value;
+      if ((preset === 'md' || preset === 'csv') && !name.toLowerCase().endsWith(`.${preset}`)) name += `.${preset}`;
       if (preset === 'pdf' && !name.toLowerCase().endsWith('.pdf')) name += '.pdf';
       if (preset === 'image' && !name.toLowerCase().endsWith('.png') && !name.toLowerCase().endsWith('.jpg') && !name.toLowerCase().endsWith('.jpeg')) name += '.png';
 
@@ -1393,17 +1570,17 @@ class PDriveApp {
         this.openFile(target)
       } catch (e) { alert('Failed: ' + e.message) }
     }
-    setTimeout(() => fileInput?.focus(), 100)
+    setTimeout(() => this.focusAtEnd(fileInput), 100)
   }
 
   showNewFolderModal() {
-    this.actionTitle.textContent = '📁 New Folder'
+    this.actionTitle.textContent = 'New folder'
     this.actionBody.innerHTML = `
       <div class="input-group">
-        <label>Folder path (relative to root)</label>
-        <input type="text" id="newFolderInput" placeholder="e.g. projects/docs" />
+        <label for="newFolderInput">Name</label>
+        <input type="text" id="newFolderInput" value="${this.newItemPrefix()}" placeholder="Projects" />
       </div>`
-    this.actionFooter.innerHTML = `<button class="btn btn-primary" id="confirmNewFolderBtn">Create Folder</button>`
+    this.actionFooter.innerHTML = `<button class="btn btn-primary" id="confirmNewFolderBtn">Create folder</button>`
     this.actionModal.classList.remove('hidden')
     document.getElementById('confirmNewFolderBtn').onclick = async () => {
       const name = document.getElementById('newFolderInput').value.trim()
@@ -1416,13 +1593,13 @@ class PDriveApp {
         await this.loadTree()
       } catch (e) { alert('Failed: ' + e.message) }
     }
-    setTimeout(() => document.getElementById('newFolderInput')?.focus(), 100)
+    setTimeout(() => this.focusAtEnd(document.getElementById('newFolderInput')), 100)
   }
 
   async handleFileUpload(event) {
     const file = event.target.files[0]
     if (!file) return
-    const targetPath = '/' + file.name
+    const targetPath = joinPath(this.currentFolder, file.name)
     try {
       this.showToast(`Uploading ${file.name}...`)
       await api.uploadFile(targetPath, file, pct => {
@@ -1443,7 +1620,6 @@ class PDriveApp {
         await fileStore.deleteFile(this.activeFilePath, false)
         this.showToast('File deleted')
         this.removeFavoriteForPath(this.activeFilePath, false)
-        this.clearRoute()
         this.showHome()
         await this.loadTree()
       } catch (e) { alert('Delete failed: ' + e.message) }
@@ -1458,7 +1634,7 @@ class PDriveApp {
       if (alreadyOffline) {
         await fileStore.unmarkOffline(path)
         this.showToast('Removed from offline')
-        this.fileOfflineBtn.textContent = 'Offline'
+        this.setOfflineLabel(this.fileOfflineBtn, false)
       } else {
         if (!this.isOnline) {
           alert('Cannot mark files for offline while offline — connect to the server first')
@@ -1467,7 +1643,7 @@ class PDriveApp {
         try {
           await fileStore.markOffline(path)
           this.showToast('Marked for offline')
-          this.fileOfflineBtn.textContent = 'Online Only'
+          this.setOfflineLabel(this.fileOfflineBtn, true)
         } catch (err) {
           this.showToast(err.message)
         }
@@ -1632,7 +1808,6 @@ class PDriveApp {
         await db.unmarkOffline(path)
         this.removeFavoriteForPath(path, false)
         if (this.activeFilePath === path) {
-          this.clearRoute()
           this.showHome()
         }
         this.showToast('Removed from device')
@@ -1731,7 +1906,6 @@ class PDriveApp {
       btn3 = document.createElement('button')
       btn3.id = 'confirmThird'
       btn3.className = 'btn btn-outline'
-      btn3.style.marginLeft = '8px'
       this.confirmModal.querySelector('.modal-footer').appendChild(btn3)
     }
     btn3.textContent = btn2Label

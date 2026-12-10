@@ -1,4 +1,4 @@
-const VERSION = 'pdrive-v50'
+const VERSION = 'pdrive-v51'
 const CACHE_NAME = `pdrive-${VERSION}`
 
 // App shell precached on install so the first offline load works.
@@ -12,6 +12,11 @@ const APP_SHELL = [
   '/lib/pdf.worker.min.js',
   '/lib/pdf-lib.min.js',
   '/lib/mammoth.browser.min.js',
+  '/fonts/archivo.woff2',
+  '/js/theme.js',
+  '/js/icons.js',
+  '/js/fileKinds.js',
+  '/js/browserView.js',
   '/js/api.js',
   '/js/app.js',
   '/js/db.js',

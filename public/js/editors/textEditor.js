@@ -1,5 +1,5 @@
 /**
- * Plain Text / Code Editor with Line Numbers and Status Bar
+ * Plain Text / Code Editor with Line Numbers
  */
 
 export class TextEditor {
@@ -8,19 +8,16 @@ export class TextEditor {
     this.onSave = onSave;
   }
 
-  render(textContent, filePath) {
+  render(textContent) {
     this.container.innerHTML = `
       <div class="text-editor-wrapper">
-        <div class="editor-toolbar">
-          <div class="file-path-badge">${this.escapeHTML(filePath || 'Untitled')}</div>
-          <button class="btn btn-primary btn-sm" id="textSaveBtn">Save</button>
+        <div class="toolbar">
+          <span class="toolbar-note" id="editorStats"></span>
+          <div class="tool-end"><button class="btn btn-primary btn-sm" id="textSaveBtn">Save</button></div>
         </div>
         <div class="editor-main">
           <div class="line-numbers" id="lineNumbers">1</div>
           <textarea class="code-textarea" id="codeArea" spellcheck="false">${this.escapeHTML(textContent)}</textarea>
-        </div>
-        <div class="editor-statusbar">
-          <span id="editorStats">Lines: 1 | Characters: 0</span>
         </div>
       </div>
     `;
@@ -74,7 +71,7 @@ export class TextEditor {
     const text = this.textarea.value;
     const lines = text.split('\n').length;
     const chars = text.length;
-    this.stats.textContent = `Lines: ${lines} | Chars: ${chars}`;
+    this.stats.textContent = `${lines} ${lines === 1 ? 'line' : 'lines'}, ${chars} ${chars === 1 ? 'character' : 'characters'}`;
   }
 
   escapeHTML(str) {

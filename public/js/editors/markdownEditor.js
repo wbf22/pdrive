@@ -1,6 +1,7 @@
 /**
  * Markdown Editor with WYSIWYG / Live Preview and Toolbar
  */
+import { icon } from '../icons.js';
 import { loadScript } from '../lazyLoad.js';
 
 const MARKED_SRC = '/lib/marked.min.js';
@@ -18,10 +19,18 @@ export class MarkdownEditor {
   render(markdownText) {
     this.container.innerHTML = `
       <div class="md-editor-wrapper">
-        <div class="md-toolbar">
-          <div class="md-toolbar-group">
-            <button class="btn btn-sm" id="mdBtnUndo" title="Undo (Ctrl+Z)">↶</button>
-            <button class="btn btn-sm" id="mdBtnRedo" title="Redo (Ctrl+Y)">↷</button>
+        <div class="toolbar">
+          <div class="mode-toggle">
+            <button class="btn btn-sm ${this.mode === 'preview' ? 'active' : ''}" id="mdModePreview">Read</button>
+            <button class="btn btn-sm ${this.mode === 'raw' ? 'active' : ''}" id="mdModeRaw">Write</button>
+            <button class="btn btn-sm ${this.mode === 'split' ? 'active' : ''}" id="mdModeSplit">Both</button>
+          </div>
+          <div class="tool-end"><button class="btn btn-primary btn-sm" id="mdSaveBtn">Save</button></div>
+        </div>
+        <div class="toolbar md-format">
+          <div class="tool-scroll">
+            <button class="btn btn-sm" id="mdBtnUndo" title="Undo (Ctrl+Z)" aria-label="Undo (Ctrl+Z)">${icon('undo')}</button>
+            <button class="btn btn-sm" id="mdBtnRedo" title="Redo (Ctrl+Y)" aria-label="Redo (Ctrl+Y)">${icon('redo')}</button>
             <span class="toolbar-divider"></span>
             <button class="btn btn-sm" id="mdBtnH1" title="Heading 1"><b>H1</b></button>
             <button class="btn btn-sm" id="mdBtnH2" title="Heading 2"><b>H2</b></button>
@@ -29,26 +38,16 @@ export class MarkdownEditor {
             <span class="toolbar-divider"></span>
             <button class="btn btn-sm" id="mdBtnBold" title="Bold"><b>B</b></button>
             <button class="btn btn-sm" id="mdBtnItalic" title="Italic"><i>I</i></button>
-            <button class="btn btn-sm" id="mdBtnCode" title="Code"><code>&lt;&gt;</code></button>
+            <button class="btn btn-sm" id="mdBtnCode" title="Code" aria-label="Code">${icon('code')}</button>
+            <button class="btn btn-sm" id="mdBtnQuote" title="Quote" aria-label="Quote">${icon('quote')}</button>
+            <button class="btn btn-sm" id="mdBtnList" title="Bullet list" aria-label="Bullet list">${icon('list')}</button>
+            <button class="btn btn-sm" id="mdBtnLink" title="Link" aria-label="Link">${icon('link')}</button>
             <span class="toolbar-divider"></span>
-            <button class="btn btn-sm" id="mdBtnQuote" title="Quote">”</button>
-            <button class="btn btn-sm" id="mdBtnList" title="Bullet List">• List</button>
-            <button class="btn btn-sm" id="mdBtnLink" title="Link">🔗</button>
-            <span class="toolbar-divider"></span>
-            <button class="btn btn-sm" id="mdBtnTable" title="Insert table">⇥ Tbl</button>
-            <button class="btn btn-sm" id="mdBtnRowAdd" title="Add row to the table under the cursor">Row+</button>
-            <button class="btn btn-sm" id="mdBtnRowDel" title="Delete the row under the cursor">Row−</button>
-            <button class="btn btn-sm" id="mdBtnColAdd" title="Add column to the table under the cursor">Col+</button>
-            <button class="btn btn-sm" id="mdBtnColDel" title="Delete the column under the cursor">Col−</button>
-          </div>
-
-          <div class="md-toolbar-group">
-            <div class="mode-toggle">
-              <button class="btn btn-sm ${this.mode === 'split' ? 'active' : ''}" id="mdModeSplit">Split</button>
-              <button class="btn btn-sm ${this.mode === 'preview' ? 'active' : ''}" id="mdModePreview">Rendered</button>
-              <button class="btn btn-sm ${this.mode === 'raw' ? 'active' : ''}" id="mdModeRaw">Raw Source</button>
-            </div>
-            <button class="btn btn-primary btn-sm" id="mdSaveBtn">Save</button>
+            <button class="btn btn-sm" id="mdBtnTable" title="Insert table">${icon('sheet')}Table</button>
+            <button class="btn btn-sm" id="mdBtnRowAdd" title="Add row to the table under the cursor">Row +</button>
+            <button class="btn btn-sm" id="mdBtnRowDel" title="Delete the row under the cursor">Row −</button>
+            <button class="btn btn-sm" id="mdBtnColAdd" title="Add column to the table under the cursor">Col +</button>
+            <button class="btn btn-sm" id="mdBtnColDel" title="Delete the column under the cursor">Col −</button>
           </div>
         </div>
 

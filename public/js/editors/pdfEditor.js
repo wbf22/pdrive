@@ -1,3 +1,4 @@
+import { icon } from '../icons.js';
 import { loadScript } from '../lazyLoad.js';
 import { base64ToArrayBuffer, uint8ArrayToBase64 } from '../fileStore.js';
 
@@ -143,42 +144,44 @@ export class PDFEditor {
     this.selectedItem = null;
 
     this.container.innerHTML = `
-      <div class="pdf-viewer-wrapper" style="display:flex;flex-direction:column;height:100%;">
-        <div class="pdf-toolbar" style="gap:8px;">
-          <span class="file-path-badge">✏️ Editing: ${this.escapeHTML(this.filePath)}</span>
-          <div class="pdf-controls">
-            <button class="btn btn-sm btn-outline tool-btn active" data-tool="select" title="Select Tool">✋ Select</button>
-            <button class="btn btn-sm btn-outline tool-btn" data-tool="text" title="Add Text">📝 + Text</button>
-            <button class="btn btn-sm btn-outline tool-btn" data-tool="image" title="Add Image">🖼️ + Image</button>
-            <button class="btn btn-sm btn-outline tool-btn" data-tool="table" title="Add Table">📊 + Table</button>
-            <button class="btn btn-sm btn-outline tool-btn" data-tool="rect" title="Add Rectangle">⬜ + Rect</button>
-            <button class="btn btn-sm btn-outline tool-btn" data-tool="line" title="Add Line">➖ + Line</button>
-            <span class="toolbar-divider"></span>
-            <button class="btn btn-sm" id="pdfEdAddPage" title="Add Blank Page">➕ Page</button>
-            <button class="btn btn-sm" id="pdfEdDelPage" title="Delete Current Page">🗑️ Page</button>
-            <span class="toolbar-divider"></span>
-            <button class="btn btn-sm" id="pdfEdPrev" title="Previous Page">◀</button>
+      <div class="pdf-viewer-wrapper">
+        <div class="toolbar">
+          <div class="tool-scroll">
+            <button class="btn btn-sm tool-btn active" data-tool="select" title="Select and move items">${icon('select')}Select</button>
+            <button class="btn btn-sm tool-btn" data-tool="text" title="Add text">${icon('text')}Text</button>
+            <button class="btn btn-sm tool-btn" data-tool="image" title="Add an image">${icon('image')}Image</button>
+            <button class="btn btn-sm tool-btn" data-tool="table" title="Add a table">${icon('sheet')}Table</button>
+            <button class="btn btn-sm tool-btn" data-tool="rect" title="Add a rectangle">${icon('rect')}Box</button>
+            <button class="btn btn-sm tool-btn" data-tool="line" title="Add a line">${icon('line')}Line</button>
+          </div>
+          <div class="tool-end">
+            <button class="btn btn-sm" id="pdfEdCloseBtn" title="Close the editor">Close</button>
+            <button class="btn btn-sm btn-primary" id="pdfEdSaveBtn">Save</button>
+          </div>
+        </div>
+        <div class="toolbar">
+          <div class="tool-scroll">
+            <button class="btn btn-sm" id="pdfEdPrev" title="Previous page" aria-label="Previous page">${icon('left')}</button>
             <span class="pdf-page-info">
-              Page <input type="number" id="pdfEdPageInput" value="1" min="1" class="pdf-page-input" />
-              / <span id="pdfEdPageCount">—</span>
+              <input type="number" id="pdfEdPageInput" value="1" min="1" class="pdf-page-input" aria-label="Page" />
+              of <span id="pdfEdPageCount">1</span>
             </span>
-            <button class="btn btn-sm" id="pdfEdNext" title="Next Page">▶</button>
+            <button class="btn btn-sm" id="pdfEdNext" title="Next page" aria-label="Next page">${icon('right')}</button>
+            <button class="btn btn-sm" id="pdfEdAddPage" title="Add blank page" aria-label="Add blank page">${icon('page-plus')}</button>
+            <button class="btn btn-sm" id="pdfEdDelPage" title="Delete this page" aria-label="Delete this page">${icon('page-minus')}</button>
             <span class="toolbar-divider"></span>
-            <button class="btn btn-sm" id="pdfEdZoomOut" title="Zoom Out">−</button>
+            <button class="btn btn-sm" id="pdfEdZoomOut" title="Zoom out" aria-label="Zoom out">${icon('minus')}</button>
             <span id="pdfEdZoomLabel" class="pdf-zoom-label">100%</span>
-            <button class="btn btn-sm" id="pdfEdZoomIn" title="Zoom In">+</button>
-            <span class="toolbar-divider"></span>
-            <button class="btn btn-sm btn-outline" id="pdfEdCloseBtn">❌ Close</button>
-            <button class="btn btn-sm btn-primary" id="pdfEdSaveBtn">💾 Save PDF</button>
+            <button class="btn btn-sm" id="pdfEdZoomIn" title="Zoom in" aria-label="Zoom in">${icon('plus')}</button>
           </div>
         </div>
 
-        <div class="pdf-toolbar hidden" id="pdfEdPropToolbar" style="background:var(--bg-dark);border-bottom:1px solid var(--border-color);padding:6px 16px;min-height:38px;"></div>
+        <div class="toolbar pdf-props hidden" id="pdfEdPropToolbar"></div>
 
         <div class="pdf-loading" id="pdfEdLoading">Loading PDF Editor…</div>
 
-        <div class="pdf-page-container" id="pdfEdPageContainer" style="flex:1;overflow:auto;position:relative;display:flex;justify-content:center;padding:16px;">
-          <div id="pdfEdCanvasWrapper" style="position:relative;display:inline-block;box-shadow:0 4px 16px rgba(0,0,0,0.3);">
+        <div class="pdf-page-container" id="pdfEdPageContainer">
+          <div id="pdfEdCanvasWrapper" class="pdf-edit-canvas">
             <canvas id="pdfEditorBgCanvas" class="pdf-page-canvas" style="display:block;"></canvas>
             <div id="pdfEditorOverlay" style="position:absolute;top:0;left:0;width:100%;height:100%;overflow:hidden;"></div>
           </div>
@@ -190,8 +193,8 @@ export class PDFEditor {
       <div class="modal-overlay hidden" id="tableEditModal">
         <div class="modal-card large">
           <div class="modal-header">
-            <h3>📊 Edit Table Data</h3>
-            <button class="close-btn" id="closeTableEditModal">&times;</button>
+            <h3>Edit table</h3>
+            <button class="close-btn" id="closeTableEditModal" aria-label="Close">${icon('close')}</button>
           </div>
           <div class="modal-body" id="tableEditModalBody" style="overflow:auto;max-height:60vh;"></div>
           <div class="modal-footer">
@@ -235,12 +238,17 @@ export class PDFEditor {
 
       this.bindToolbarEvents();
 
+      // Start at full width on screens narrower than the page.
+      const firstPage = await this.pdfDocJs.getPage(1);
+      const room = document.getElementById('pdfEdPageContainer').clientWidth - 24;
+      this.scale = Math.max(0.25, Math.min(1, room / firstPage.getViewport({ scale: 1 }).width));
+      this.updateZoomLabel();
       await this.renderCurrentPage();
     } catch (err) {
       const loadingEl = document.getElementById('pdfEdLoading');
       if (loadingEl) {
         loadingEl.textContent = 'Failed to load PDF in Editor: ' + err.message;
-        loadingEl.style.color = 'var(--error-color, #f38ba8)';
+        loadingEl.style.color = 'var(--danger)';
       }
     }
   }
@@ -419,15 +427,15 @@ export class PDFEditor {
     const item = this.selectedItem;
     if (item.type === 'text') {
       propBar.innerHTML = `
-        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;width:100%;">
-          <span style="font-weight:bold;font-size:13px;">Text Item</span>
-          <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+        <div class="pdf-props-row">
+          <span class="pdf-props-title">Text Item</span>
+          <label>
             Content:
-            <input type="text" id="propTextVal" class="form-input" style="width:200px;padding:4px;" value="${this.escapeHTML(item.text || '')}" />
+            <input type="text" id="propTextVal" class="form-input" style="width:200px;" value="${this.escapeHTML(item.text || '')}" />
           </label>
-          <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+          <label>
             Font:
-            <select id="propFontVal" class="form-input" style="padding:4px;">
+            <select id="propFontVal" class="form-input">
               <option value="Helvetica" ${item.fontName === 'Helvetica' ? 'selected' : ''}>Helvetica</option>
               <option value="Helvetica-Bold" ${item.fontName === 'Helvetica-Bold' ? 'selected' : ''}>Helvetica Bold</option>
               <option value="Times-Roman" ${item.fontName === 'Times-Roman' ? 'selected' : ''}>Times Roman</option>
@@ -436,15 +444,15 @@ export class PDFEditor {
               <option value="Courier-Bold" ${item.fontName === 'Courier-Bold' ? 'selected' : ''}>Courier Bold</option>
             </select>
           </label>
-          <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+          <label>
             Size:
-            <input type="number" id="propFontSizeVal" value="${item.fontSize || 16}" min="6" max="120" class="form-input" style="width:60px;padding:4px;" />
+            <input type="number" id="propFontSizeVal" value="${item.fontSize || 16}" min="6" max="120" class="form-input" style="width:60px;" />
           </label>
-          <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+          <label>
             Color:
             <input type="color" id="propColorVal" value="${item.color || '#000000'}" />
           </label>
-          <button class="btn btn-sm btn-danger" id="propDeleteBtn" style="margin-left:auto;">🗑️ Delete Item</button>
+          <button class="btn btn-sm btn-danger" id="propDeleteBtn">Delete</button>
         </div>
       `;
 
@@ -466,17 +474,17 @@ export class PDFEditor {
       });
     } else if (item.type === 'image') {
       propBar.innerHTML = `
-        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;width:100%;">
-          <span style="font-weight:bold;font-size:13px;">Image Item</span>
-          <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+        <div class="pdf-props-row">
+          <span class="pdf-props-title">Image Item</span>
+          <label>
             Width:
-            <input type="number" id="propImgWidth" value="${Math.round(item.width)}" min="10" max="1000" class="form-input" style="width:70px;padding:4px;" />
+            <input type="number" id="propImgWidth" value="${Math.round(item.width)}" min="10" max="1000" class="form-input" style="width:70px;" />
           </label>
-          <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+          <label>
             Height:
-            <input type="number" id="propImgHeight" value="${Math.round(item.height)}" min="10" max="1000" class="form-input" style="width:70px;padding:4px;" />
+            <input type="number" id="propImgHeight" value="${Math.round(item.height)}" min="10" max="1000" class="form-input" style="width:70px;" />
           </label>
-          <button class="btn btn-sm btn-danger" id="propDeleteBtn" style="margin-left:auto;">🗑️ Delete Item</button>
+          <button class="btn btn-sm btn-danger" id="propDeleteBtn">Delete</button>
         </div>
       `;
       document.getElementById('propImgWidth').addEventListener('change', (e) => {
@@ -489,26 +497,26 @@ export class PDFEditor {
       });
     } else if (item.type === 'table') {
       propBar.innerHTML = `
-        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;width:100%;">
-          <span style="font-weight:bold;font-size:13px;">Table Item</span>
-          <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+        <div class="pdf-props-row">
+          <span class="pdf-props-title">Table Item</span>
+          <label>
             Rows:
-            <input type="number" id="propTblRows" value="${item.rows}" min="1" max="25" class="form-input" style="width:60px;padding:4px;" />
+            <input type="number" id="propTblRows" value="${item.rows}" min="1" max="25" class="form-input" style="width:60px;" />
           </label>
-          <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+          <label>
             Cols:
-            <input type="number" id="propTblCols" value="${item.cols}" min="1" max="15" class="form-input" style="width:60px;padding:4px;" />
+            <input type="number" id="propTblCols" value="${item.cols}" min="1" max="15" class="form-input" style="width:60px;" />
           </label>
-          <button class="btn btn-sm btn-outline" id="propTblEditCells">✏️ Edit Cells</button>
-          <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+          <button class="btn btn-sm btn-outline" id="propTblEditCells">Edit cells</button>
+          <label>
             Header Bg:
             <input type="color" id="propTblBg" value="${item.headerBgColor || '#e2e8f0'}" />
           </label>
-          <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+          <label>
             Border:
             <input type="color" id="propTblBorder" value="${item.borderColor || '#333333'}" />
           </label>
-          <button class="btn btn-sm btn-danger" id="propDeleteBtn" style="margin-left:auto;">🗑️ Delete Item</button>
+          <button class="btn btn-sm btn-danger" id="propDeleteBtn">Delete</button>
         </div>
       `;
       document.getElementById('propTblRows').addEventListener('change', (e) => {
@@ -540,23 +548,23 @@ export class PDFEditor {
       });
     } else if (item.type === 'rect' || item.type === 'line') {
       propBar.innerHTML = `
-        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;width:100%;">
-          <span style="font-weight:bold;font-size:13px;">${item.type === 'rect' ? 'Rectangle' : 'Line'} Item</span>
-          <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+        <div class="pdf-props-row">
+          <span class="pdf-props-title">${item.type === 'rect' ? 'Rectangle' : 'Line'} Item</span>
+          <label>
             Stroke:
             <input type="color" id="propStrokeColor" value="${item.strokeColor || '#000000'}" />
           </label>
           ${item.type === 'rect' ? `
-            <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+            <label>
               Fill:
               <input type="color" id="propFillColor" value="${item.fillColor && item.fillColor !== '#transparent' ? item.fillColor : '#ffffff'}" />
             </label>
           ` : ''}
-          <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+          <label>
             Width:
-            <input type="number" id="propStrokeW" value="${item.strokeWidth || 2}" min="1" max="20" class="form-input" style="width:60px;padding:4px;" />
+            <input type="number" id="propStrokeW" value="${item.strokeWidth || 2}" min="1" max="20" class="form-input" style="width:60px;" />
           </label>
-          <button class="btn btn-sm btn-danger" id="propDeleteBtn" style="margin-left:auto;">🗑️ Delete Item</button>
+          <button class="btn btn-sm btn-danger" id="propDeleteBtn">Delete</button>
         </div>
       `;
       document.getElementById('propStrokeColor').addEventListener('input', (e) => {
@@ -596,7 +604,7 @@ export class PDFEditor {
       for (let c = 0; c < item.cols; c++) {
         const val = (item.data && item.data[r] && item.data[r][c]) ? item.data[r][c] : '';
         const bg = r === 0 ? 'background:rgba(255,255,255,0.08);font-weight:bold;' : '';
-        html += `<td style="border:1px solid var(--border-color);padding:4px;${bg}">
+        html += `<td style="border:1px solid var(--line);padding:4px;${bg}">
           <input type="text" class="form-input table-cell-input" data-row="${r}" data-col="${c}" value="${this.escapeHTML(val)}" style="width:100%;" />
         </td>`;
       }

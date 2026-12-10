@@ -1,3 +1,4 @@
+import { icon } from '../icons.js';
 import { downloadFile, base64ToArrayBuffer, uint8ArrayToBase64 } from '../fileStore.js';
 import { attachPinchZoom } from '../pinchZoom.js';
 import { initFullscreenButton } from '../fullscreen.js';
@@ -28,25 +29,23 @@ export class PDFViewer {
 
     this.container.innerHTML = `
       <div class="pdf-viewer-wrapper">
-        <div class="pdf-toolbar">
-          <span class="file-path-badge">${this.escapeHTML(filePath)}</span>
-          <div class="pdf-controls">
-            <button class="btn btn-sm btn-primary" id="pdfEditBtn" title="Edit PDF">✏️ Edit</button>
-            <span class="toolbar-divider"></span>
-            <button class="btn btn-sm" id="pdfPrev" title="Previous Page">◀</button>
+        <div class="toolbar">
+          <div class="tool-scroll">
+            <button class="btn btn-sm" id="pdfPrev" title="Previous page" aria-label="Previous page">${icon('left')}</button>
             <span class="pdf-page-info">
-              Page <input type="number" id="pdfPageInput" value="1" min="1" class="pdf-page-input" />
-              / <span id="pdfPageCount">—</span>
+              <input type="number" id="pdfPageInput" value="1" min="1" class="pdf-page-input" aria-label="Page" />
+              of <span id="pdfPageCount">1</span>
             </span>
-            <button class="btn btn-sm" id="pdfNext" title="Next Page">▶</button>
+            <button class="btn btn-sm" id="pdfNext" title="Next page" aria-label="Next page">${icon('right')}</button>
             <span class="toolbar-divider"></span>
-            <button class="btn btn-sm" id="pdfZoomOut" title="Zoom Out">−</button>
+            <button class="btn btn-sm" id="pdfZoomOut" title="Zoom out" aria-label="Zoom out">${icon('minus')}</button>
             <span id="pdfZoomLabel" class="pdf-zoom-label">100%</span>
-            <button class="btn btn-sm" id="pdfZoomIn" title="Zoom In">+</button>
+            <button class="btn btn-sm" id="pdfZoomIn" title="Zoom in" aria-label="Zoom in">${icon('plus')}</button>
             <span class="toolbar-divider"></span>
-            <button class="btn btn-sm btn-outline" id="pdfFullscreenBtn" title="Fullscreen">⛶ Fullscreen</button>
-            <button class="btn btn-sm btn-outline" id="pdfDownloadBtn" title="Download PDF">⬇ Download</button>
+            <button class="btn btn-sm" id="pdfFullscreenBtn" title="Full screen" aria-label="Full screen">${icon('expand')}</button>
+            <button class="btn btn-sm" id="pdfDownloadBtn" title="Download" aria-label="Download">${icon('download')}</button>
           </div>
+          <div class="tool-end"><button class="btn btn-sm btn-primary" id="pdfEditBtn" title="Edit PDF">${icon('edit')}Edit</button></div>
         </div>
         <div class="pdf-loading" id="pdfLoading">Loading PDF…</div>
         <div class="pdf-page-container" id="pdfPageContainer">
@@ -81,6 +80,11 @@ export class PDFViewer {
       document.getElementById('pdfPageCount').textContent = this.pdfDoc.numPages;
       document.getElementById('pdfPageInput').max = this.pdfDoc.numPages;
 
+      // Start at full width on screens narrower than the page.
+      const firstPage = await this.pdfDoc.getPage(1);
+      const room = this.pageContainerEl.clientWidth - 24;
+      this.scale = Math.max(0.25, Math.min(1, room / firstPage.getViewport({ scale: 1 }).width));
+      this.updateZoomLabel();
       await this.renderPage(this.pageNum);
 
       document.getElementById('pdfEditBtn').addEventListener('click', () => this.openEditor());
@@ -125,7 +129,7 @@ export class PDFViewer {
     } catch (err) {
       const el = document.getElementById('pdfLoading');
       el.textContent = 'Failed to load PDF: ' + err.message;
-      el.style.color = 'var(--error-color, #f38ba8)';
+      el.style.color = 'var(--danger)';
     }
   }
 

@@ -1,6 +1,6 @@
 {
   "short_name": "PDrive",
-  "name": "PDrive - Personal Cloud & SSH Explorer",
+  "name": "PDrive",
   "id": "/",
   "icons": [
     {
@@ -20,7 +20,7 @@
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#1e1e2e",
-  "theme_color": "#1e1e2e",
-  "description": "A Google Drive-style file manager for your remote host."
+  "background_color": "#ffcd4b",
+  "theme_color": "#ffcd4b",
+  "description": "Your own files, notes and loops, on your own server."
 }

@@ -1,6 +1,7 @@
 /**
  * Image Viewer Component
  */
+import { icon } from '../icons.js';
 import { ImageEditor } from './imageEditor.js';
 import { attachPinchZoom } from '../pinchZoom.js';
 import { initFullscreenButton } from '../fullscreen.js';
@@ -29,18 +30,16 @@ export class ImageViewer {
 
     this.container.innerHTML = `
       <div class="image-viewer-wrapper">
-        <div class="image-toolbar">
-          <div class="image-title">${this.escapeHTML(fileName)}</div>
-          <div class="image-controls">
-            <button class="btn btn-sm btn-primary" id="imgEditBtn">✏️ Edit</button>
-            <span class="toolbar-divider"></span>
-            <button class="btn btn-sm" id="imgZoomOut">-</button>
+        <div class="toolbar">
+          <div class="tool-scroll">
+            <button class="btn btn-sm" id="imgZoomOut" title="Zoom out" aria-label="Zoom out">${icon('minus')}</button>
             <span class="zoom-label" id="zoomLabel">100%</span>
-            <button class="btn btn-sm" id="imgZoomIn">+</button>
-            <button class="btn btn-sm" id="imgReset">Reset</button>
-            <button class="btn btn-sm" id="imgRotate">Rotate 90°</button>
-            <button class="btn btn-sm btn-outline" id="imgFullscreenBtn" title="Fullscreen">⛶ Fullscreen</button>
+            <button class="btn btn-sm" id="imgZoomIn" title="Zoom in" aria-label="Zoom in">${icon('plus')}</button>
+            <button class="btn btn-sm" id="imgReset" title="Fit to screen">Fit</button>
+            <button class="btn btn-sm" id="imgRotate" title="Rotate 90°" aria-label="Rotate 90°">${icon('rotate')}</button>
+            <button class="btn btn-sm" id="imgFullscreenBtn" title="Full screen" aria-label="Full screen">${icon('expand')}</button>
           </div>
+          <div class="tool-end"><button class="btn btn-sm btn-primary" id="imgEditBtn" title="Edit image">${icon('edit')}Edit</button></div>
         </div>
         <div class="image-display-area" id="imageDisplayArea">
           <div class="image-transform-layer" id="imageTransformLayer">

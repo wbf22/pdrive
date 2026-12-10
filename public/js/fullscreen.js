@@ -1,3 +1,5 @@
+import { icon } from './icons.js'
+
 /**
  * Shared fullscreen helpers with a graceful fallback for browsers that
  * don't support the native Fullscreen API (e.g. older iOS Safari).
@@ -32,8 +34,9 @@ export function initFullscreenButton(btn, wrapper) {
 
   const update = () => {
     const isFs = isFullscreenElement(wrapper) || wrapper.classList.contains('app-fullscreen')
-    btn.textContent = isFs ? '⛶ Exit' : '⛶ Fullscreen'
-    btn.title = isFs ? 'Exit Fullscreen' : 'Fullscreen'
+    btn.innerHTML = icon(isFs ? 'shrink' : 'expand')
+    btn.title = isFs ? 'Exit full screen' : 'Full screen'
+    btn.setAttribute('aria-label', btn.title)
   }
 
   const toggle = () => {

@@ -1,5 +1,6 @@
 // The looper screen: song list, loop recording, full song and upload.
 import * as api from '../api.js'
+import { icon } from '../icons.js'
 import * as store from './looperStore.js'
 import { LooperEngine } from './looperEngine.js'
 import { beatDuration, decodeWav, encodeWav, expandArrangement, songDurationBeats } from './audioUtils.js'
@@ -124,12 +125,11 @@ export class LooperPage {
             <span class="looper-muted">${song.tempo} BPM · ${song.beatsPerMeasure}/${song.beatUnit} · ${recorded} loop${recorded === 1 ? '' : 's'}</span>
             <span class="looper-status looper-status-${status}">${STATUS_LABELS[status]}</span>
           </button>
-          <button class="btn btn-outline looper-icon-btn" data-action="delete-song" data-id="${song.id}" title="Delete from this device" aria-label="Delete ${escapeHTML(song.name)} from this device">🗑</button>
+          <button class="btn btn-outline looper-icon-btn" data-action="delete-song" data-id="${song.id}" title="Delete from this device" aria-label="Delete ${escapeHTML(song.name)} from this device">${icon('trash')}</button>
         </div>`
     }))
     this.container.innerHTML = `
       <div class="looper">
-        <h2 class="looper-title">🎛 Looper</h2>
         <form class="looper-new-song" data-form="new-song">
           <input class="form-input" id="looperSongName" placeholder="New song name" maxlength="80" aria-label="New song name" />
           <button class="btn btn-primary" type="submit">Create</button>
@@ -279,7 +279,7 @@ export class LooperPage {
     box.innerHTML = layers.map((layer, index) => `
       <div class="looper-layer">
         <span>Layer ${layer.number}${index === layers.length - 1 ? ' <span class="looper-muted">(latest)</span>' : ''}</span>
-        <button class="btn btn-outline looper-icon-btn" data-action="delete-layer" data-id="${layer.id}" aria-label="Delete layer ${layer.number}">🗑</button>
+        <button class="btn btn-outline looper-icon-btn" data-action="delete-layer" data-id="${layer.id}" aria-label="Delete layer ${layer.number}">${icon('trash')}</button>
       </div>`).join('') + (removable
       ? `<button class="btn btn-outline looper-delete-loop" data-action="delete-loop" data-nav>Delete Loop ${this.loop.number}</button>`
       : '')
@@ -313,7 +313,7 @@ export class LooperPage {
     const busy = phase === 'countin' || phase === 'recording' || phase === 'overdub'
     const play = this.container.querySelector('#looperPlay')
     const running = phase !== 'idle'
-    play.textContent = running ? '■ Stop' : (recordedLoop ? '▶ Play loop' : '▶ Metronome')
+    play.innerHTML = running ? `${icon('stop')}Stop` : `${icon('play')}${recordedLoop ? 'Play loop' : 'Metronome'}`
     play.disabled = phase === 'countin' || phase === 'recording'
 
     this.container.querySelectorAll('[data-nav]').forEach(el => {
@@ -331,7 +331,7 @@ export class LooperPage {
 
   renderClickToggle() {
     const toggle = this.container.querySelector('[data-action="toggle-click"]')
-    if (toggle) toggle.textContent = this.engine.clickEnabled ? '🔔 Click on' : '🔕 Click off'
+    if (toggle) toggle.innerHTML = this.engine.clickEnabled ? `${icon('bell')}Click on` : `${icon('bell-off')}Click off`
   }
 
   renderDots() {
@@ -437,10 +437,10 @@ export class LooperPage {
     if (!beats) return
     for (let beat = 0; beat < beats; beat++) {
       const x = Math.round(beat / beats * width)
-      ctx.fillStyle = style.getPropertyValue(beat % this.song.beatsPerMeasure === 0 ? '--text-muted' : '--bg-active')
+      ctx.fillStyle = style.getPropertyValue(beat % this.song.beatsPerMeasure === 0 ? '--muted' : '--active')
       ctx.fillRect(x, 0, Math.ceil(scale), height)
     }
-    ctx.fillStyle = style.getPropertyValue('--primary')
+    ctx.fillStyle = style.getPropertyValue('--kind-text')
     const middle = height / 2
     for (let x = 0; x < width; x++) {
       const bar = Math.min(1, this.peaks[x]) * middle
@@ -672,7 +672,7 @@ export class LooperPage {
         ${this.picker ? this.pickerHTML() : `
           <div class="looper-upload-actions">
             <button class="btn btn-outline" data-action="pick-folder" ${this.uploading ? 'disabled' : ''}>Change folder</button>
-            <button class="btn btn-primary" data-action="upload" ${this.uploading ? 'disabled' : ''}>${this.uploading ? 'Uploading…' : '⬆ Upload'}</button>
+            <button class="btn btn-primary" data-action="upload" ${this.uploading ? 'disabled' : ''}>${this.uploading ? 'Uploading…' : `${icon('upload')}Upload`}</button>
           </div>`}
         <p class="looper-muted" id="looperUploadMessage" role="status">${escapeHTML(this.uploadMessage || '')}</p>
       </section>`
@@ -682,12 +682,12 @@ export class LooperPage {
     const { path, folders, loading } = this.picker
     const list = loading
       ? '<p class="looper-muted">Loading…</p>'
-      : folders.map(folder => `<button class="looper-folder" data-action="picker-open" data-path="${escapeHTML(folder.path)}">📁 ${escapeHTML(folder.name)}</button>`).join('')
+      : folders.map(folder => `<button class="looper-folder" data-action="picker-open" data-path="${escapeHTML(folder.path)}">${icon('folder')}${escapeHTML(folder.name)}</button>`).join('')
         || '<p class="looper-muted">No folders here yet.</p>'
     return `
       <div class="looper-picker">
         <div class="looper-picker-path">
-          <button class="btn btn-outline looper-icon-btn" data-action="picker-up" aria-label="Up one folder" ${path === '/' ? 'disabled' : ''}>↑</button>
+          <button class="btn btn-outline looper-icon-btn" data-action="picker-up" aria-label="Up one folder" ${path === '/' ? 'disabled' : ''}>${icon('up')}</button>
           <span>${escapeHTML(path)}</span>
         </div>
         <div class="looper-folder-list">${list}</div>
@@ -704,7 +704,7 @@ export class LooperPage {
 
   renderSongControls() {
     const play = this.container.querySelector('#looperSongPlay')
-    if (play) play.textContent = this.engine.phase === 'idle' ? '▶ Play full song' : '■ Stop'
+    if (play) play.innerHTML = this.engine.phase === 'idle' ? `${icon('play')}Play full song` : `${icon('stop')}Stop`
     this.renderClickToggle()
   }
 

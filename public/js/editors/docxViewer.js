@@ -1,3 +1,4 @@
+import { icon } from '../icons.js';
 import { downloadFile, base64ToArrayBuffer } from '../fileStore.js';
 import { initFullscreenButton } from '../fullscreen.js';
 import { loadScript } from '../lazyLoad.js';
@@ -14,11 +15,11 @@ export class DocxViewer {
 
     this.container.innerHTML = `
       <div class="docx-viewer-wrapper">
-        <div class="docx-toolbar">
-          <span class="file-path-badge">${this.escapeHTML(filePath)}</span>
-          <div class="docx-controls">
-            <button class="btn btn-sm btn-outline" id="docxFullscreenBtn" title="Fullscreen">⛶ Fullscreen</button>
-            <button class="btn btn-sm btn-outline" id="docxDownloadBtn" title="Download DOCX">⬇ Download</button>
+        <div class="toolbar">
+          <span class="toolbar-note">View only</span>
+          <div class="tool-end">
+            <button class="btn btn-sm" id="docxFullscreenBtn" title="Full screen" aria-label="Full screen">${icon('expand')}</button>
+            <button class="btn btn-sm" id="docxDownloadBtn" title="Download" aria-label="Download">${icon('download')}</button>
           </div>
         </div>
         <div class="docx-loading" id="docxLoading">Loading DOCX…</div>
@@ -66,7 +67,7 @@ export class DocxViewer {
     } catch (err) {
       const el = document.getElementById('docxLoading');
       el.textContent = 'Failed to load DOCX: ' + err.message;
-      el.style.color = 'var(--error-color, #f38ba8)';
+      el.style.color = 'var(--danger)';
     }
   }
 

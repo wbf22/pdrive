@@ -3,6 +3,7 @@
  * Supports drawing, line thickness, color picker, fill tool, selection copy/paste, undo/redo, zoom/pan.
  * Optimized for mobile touch and desktop mouse interactions.
  */
+import { icon } from '../icons.js';
 import { attachPinchZoom } from '../pinchZoom.js';
 
 export class ImageEditor {
@@ -49,49 +50,42 @@ export class ImageEditor {
 
     this.container.innerHTML = `
       <div class="image-editor-wrapper">
-        <div class="image-editor-toolbar">
-          <div class="editor-tools-group">
-            <span class="file-path-badge" style="margin-right: 4px;">✏️ ${this.escapeHTML(this.fileName)}</span>
-            <button class="btn btn-sm btn-outline tool-btn active" data-tool="draw" title="Draw Tool">✏️ Draw</button>
-            <button class="btn btn-sm btn-outline tool-btn" data-tool="fill" title="Fill Tool">🪣 Fill</button>
-            <button class="btn btn-sm btn-outline tool-btn" data-tool="select" title="Select Tool">✂️ Select</button>
-            <button class="btn btn-sm btn-outline tool-btn" data-tool="pan" title="Pan Tool">✋ Pan</button>
+        <div class="toolbar">
+          <div class="tool-scroll">
+            <button class="btn btn-sm tool-btn active" data-tool="draw" title="Draw">${icon('edit')}Draw</button>
+            <button class="btn btn-sm tool-btn" data-tool="fill" title="Fill">${icon('fill')}Fill</button>
+            <button class="btn btn-sm tool-btn" data-tool="select" title="Select an area">${icon('marquee')}Select</button>
+            <button class="btn btn-sm tool-btn" data-tool="pan" title="Move around">${icon('hand')}Pan</button>
           </div>
-
-          <div class="editor-tools-group">
-            <input type="color" id="editorColorPicker" class="color-picker-input" value="#ff0000" title="Line Color" />
-            <div class="color-swatches" style="display: flex; gap: 4px;">
-              <button class="btn btn-sm color-swatch" data-color="#ff0000" style="background:#ff0000;width:22px;height:22px;padding:0;border-radius:50%;border:1px solid #fff;" title="Red"></button>
-              <button class="btn btn-sm color-swatch" data-color="#00ff00" style="background:#00ff00;width:22px;height:22px;padding:0;border-radius:50%;border:1px solid #fff;" title="Green"></button>
-              <button class="btn btn-sm color-swatch" data-color="#0080ff" style="background:#0080ff;width:22px;height:22px;padding:0;border-radius:50%;border:1px solid #fff;" title="Blue"></button>
-              <button class="btn btn-sm color-swatch" data-color="#ffff00" style="background:#ffff00;width:22px;height:22px;padding:0;border-radius:50%;border:1px solid #fff;" title="Yellow"></button>
-              <button class="btn btn-sm color-swatch" data-color="#ffffff" style="background:#ffffff;width:22px;height:22px;padding:0;border-radius:50%;border:1px solid #aaa;" title="White"></button>
-              <button class="btn btn-sm color-swatch" data-color="#000000" style="background:#000000;width:22px;height:22px;padding:0;border-radius:50%;border:1px solid #fff;" title="Black"></button>
-            </div>
-            <label style="display:flex;align-items:center;gap:4px;margin-left:4px;font-size:12px;">
-              <span>Size:</span>
-              <input type="range" id="editorThicknessRange" min="1" max="50" value="5" style="width:70px" />
-              <span id="thicknessVal" style="min-width:28px;">5px</span>
+          <div class="tool-end">
+            <button class="btn btn-sm" id="editorCloseBtn" title="Close the editor">Close</button>
+            <button class="btn btn-sm btn-primary" id="editorSaveBtn" title="Save (Ctrl+S)">Save</button>
+          </div>
+        </div>
+        <div class="toolbar">
+          <div class="tool-scroll">
+            <input type="color" id="editorColorPicker" class="color-picker-input" value="#ff0000" title="Colour" aria-label="Colour" />
+            <button class="color-swatch" data-color="#ff0000" style="background:#ff0000" title="Red" aria-label="Red"></button>
+            <button class="color-swatch" data-color="#00ff00" style="background:#00ff00" title="Green" aria-label="Green"></button>
+            <button class="color-swatch" data-color="#0080ff" style="background:#0080ff" title="Blue" aria-label="Blue"></button>
+            <button class="color-swatch" data-color="#ffff00" style="background:#ffff00" title="Yellow" aria-label="Yellow"></button>
+            <button class="color-swatch" data-color="#ffffff" style="background:#ffffff" title="White" aria-label="White"></button>
+            <button class="color-swatch" data-color="#000000" style="background:#000000" title="Black" aria-label="Black"></button>
+            <label class="thickness">
+              <span>Size</span>
+              <input type="range" id="editorThicknessRange" min="1" max="50" value="5" />
+              <span id="thicknessVal">5px</span>
             </label>
-          </div>
-
-          <div class="editor-tools-group">
-            <button class="btn btn-sm btn-outline" id="editorUndoBtn" title="Undo (Ctrl+Z)" disabled>↩️ Undo</button>
-            <button class="btn btn-sm btn-outline" id="editorRedoBtn" title="Redo (Ctrl+Y)" disabled>↪️ Redo</button>
-            <button class="btn btn-sm btn-outline" id="editorCopyBtn" title="Copy Selection (Ctrl+C)" disabled>📋 Copy</button>
-            <button class="btn btn-sm btn-outline" id="editorPasteBtn" title="Paste Selection (Ctrl+V)" disabled>📥 Paste</button>
-          </div>
-
-          <div class="editor-tools-group">
-            <button class="btn btn-sm" id="editorZoomOut">-</button>
-            <span class="zoom-label" id="editorZoomLabel" style="min-width:48px;text-align:center;display:inline-block;">100%</span>
-            <button class="btn btn-sm" id="editorZoomIn">+</button>
-            <button class="btn btn-sm" id="editorZoomReset">Reset</button>
-          </div>
-
-          <div class="editor-tools-group">
-            <button class="btn btn-sm btn-outline" id="editorCloseBtn" title="Exit Editor">❌ Close</button>
-            <button class="btn btn-sm btn-primary" id="editorSaveBtn" title="Save Changes (Ctrl+S)">💾 Save</button>
+            <span class="toolbar-divider"></span>
+            <button class="btn btn-sm" id="editorUndoBtn" title="Undo (Ctrl+Z)" aria-label="Undo (Ctrl+Z)" disabled>${icon('undo')}</button>
+            <button class="btn btn-sm" id="editorRedoBtn" title="Redo (Ctrl+Y)" aria-label="Redo (Ctrl+Y)" disabled>${icon('redo')}</button>
+            <button class="btn btn-sm" id="editorCopyBtn" title="Copy selection (Ctrl+C)" aria-label="Copy selection (Ctrl+C)" disabled>${icon('copy')}</button>
+            <button class="btn btn-sm" id="editorPasteBtn" title="Paste (Ctrl+V)" aria-label="Paste (Ctrl+V)" disabled>${icon('paste')}</button>
+            <span class="toolbar-divider"></span>
+            <button class="btn btn-sm" id="editorZoomOut" title="Zoom out" aria-label="Zoom out">${icon('minus')}</button>
+            <span class="zoom-label" id="editorZoomLabel">100%</span>
+            <button class="btn btn-sm" id="editorZoomIn" title="Zoom in" aria-label="Zoom in">${icon('plus')}</button>
+            <button class="btn btn-sm" id="editorZoomReset" title="Fit to screen">Fit</button>
           </div>
         </div>
 
@@ -648,19 +642,9 @@ export class ImageEditor {
     // Toolbar for paste layer
     const actionsDiv = document.createElement('div');
     actionsDiv.className = 'paste-actions';
-    actionsDiv.style.position = 'absolute';
-    actionsDiv.style.top = '-32px';
-    actionsDiv.style.left = '0';
-    actionsDiv.style.display = 'flex';
-    actionsDiv.style.gap = '4px';
-    actionsDiv.style.background = '#1e1e2e';
-    actionsDiv.style.padding = '2px 6px';
-    actionsDiv.style.borderRadius = '4px';
-    actionsDiv.style.border = '1px solid #313244';
-    actionsDiv.style.zIndex = '20';
     actionsDiv.innerHTML = `
-      <button class="btn btn-sm btn-success" id="pasteCommitBtn" style="padding: 2px 6px; font-size: 11px;">✓ Apply</button>
-      <button class="btn btn-sm btn-danger" id="pasteDiscardBtn" style="padding: 2px 6px; font-size: 11px;">✕ Discard</button>
+      <button class="btn btn-sm btn-primary" id="pasteCommitBtn">Apply</button>
+      <button class="btn btn-sm" id="pasteDiscardBtn">Discard</button>
     `;
 
     wrapper.appendChild(pasteCanvas);

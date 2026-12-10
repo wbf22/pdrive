@@ -1,6 +1,7 @@
 /**
  * Interactive CSV & Custom Meta Spreadsheet Editor
  */
+import { icon } from '../icons.js';
 import { attachPinchZoom } from '../pinchZoom.js';
 import {
   parseCellValue,
@@ -102,6 +103,15 @@ export class CSVEditor {
     const n = text.length;
 
     while (i < n) {
+      // <meta> lines hold colours and chart JSON, so their commas and quotes
+      // aren't CSV. Trailing commas come from files saved before this was handled.
+      if (!inQuotes && row.length === 0 && entry === '' && text.startsWith('<meta>', i)) {
+        let end = text.indexOf('\n', i);
+        if (end < 0) end = n;
+        rows.push([text.slice(i, end).replace(/[,\s]+$/, '')]);
+        i = end + 1;
+        continue;
+      }
       const c = text[i];
       if (inQuotes) {
         if (c === '"') {
@@ -269,29 +279,32 @@ export class CSVEditor {
 
     this.container.innerHTML = `
       <div class="csv-editor-wrapper">
-        <div class="csv-toolbar">
+        <div class="toolbar csv-formula-row">
           <div class="csv-cell-ref" id="csvCellRef">A1</div>
           <div class="csv-formula-bar">
             <span>fx</span>
-            <input type="text" id="csvFormulaInput" placeholder="Enter text or formula (e.g. =B4*1)" />
+            <input type="text" id="csvFormulaInput" placeholder="Text or formula, like =B4*1" />
           </div>
-          <div class="csv-actions">
-            <button class="btn btn-sm" id="csvUndoBtn" title="Undo (Ctrl+Z)" disabled>↶</button>
-            <button class="btn btn-sm" id="csvRedoBtn" title="Redo (Ctrl+Y)" disabled>↷</button>
-            <input type="color" id="csvColorPicker" title="Cell Text Color" value="#00ffaa" />
+          <div class="tool-end"><button class="btn btn-primary btn-sm" id="csvSaveBtn">Save</button></div>
+        </div>
+        <div class="toolbar">
+          <div class="tool-scroll">
+            <button class="btn btn-sm" id="csvUndoBtn" title="Undo (Ctrl+Z)" aria-label="Undo (Ctrl+Z)" disabled>${icon('undo')}</button>
+            <button class="btn btn-sm" id="csvRedoBtn" title="Redo (Ctrl+Y)" aria-label="Redo (Ctrl+Y)" disabled>${icon('redo')}</button>
+            <input type="color" id="csvColorPicker" class="color-picker-input" title="Cell text colour" aria-label="Cell text colour" value="#00ffaa" />
             <button class="btn btn-sm" id="csvWrapBtn" title="Wrap text in this cell">Wrap</button>
-            <button class="btn btn-sm" id="csvAddRowBtn">+ Row</button>
-            <button class="btn btn-sm" id="csvAddColBtn">+ Col</button>
-            <button class="btn btn-sm" id="csvGraphBtn" title="Create a graph from a cell range">📈 Graph</button>
-            <button class="btn btn-sm" id="csvPieBtn" title="Create a pie chart from a cell range">🥧 Pie</button>
+            <span class="toolbar-divider"></span>
+            <button class="btn btn-sm" id="csvAddRowBtn">Row +</button>
+            <button class="btn btn-sm" id="csvAddColBtn">Col +</button>
+            <span class="toolbar-divider"></span>
+            <button class="btn btn-sm" id="csvGraphBtn" title="Create a graph from a cell range">${icon('chart')}Graph</button>
+            <button class="btn btn-sm" id="csvPieBtn" title="Create a pie chart from a cell range">${icon('pie')}Pie</button>
             <button class="btn btn-sm" id="csvChartsBtn" title="Manage saved charts">Charts</button>
-            <button class="btn btn-primary btn-sm" id="csvSaveBtn">Save CSV</button>
-          </div>
-          <div class="csv-actions">
-            <button class="btn btn-sm" id="csvZoomOut" title="Zoom Out">−</button>
+            <span class="toolbar-divider"></span>
+            <button class="btn btn-sm" id="csvZoomOut" title="Zoom out" aria-label="Zoom out">${icon('minus')}</button>
             <span class="csv-zoom-label" id="csvZoomLabel">100%</span>
-            <button class="btn btn-sm" id="csvZoomIn" title="Zoom In">+</button>
-            <button class="btn btn-sm" id="csvZoomReset" title="Reset Zoom">Reset</button>
+            <button class="btn btn-sm" id="csvZoomIn" title="Zoom in" aria-label="Zoom in">${icon('plus')}</button>
+            <button class="btn btn-sm" id="csvZoomReset" title="Reset zoom">Reset</button>
           </div>
         </div>
         <div class="csv-table-container">
@@ -659,7 +672,8 @@ export class CSVEditor {
           cellClass += ' floated-col';
         }
         if (styleObj && styleObj.color) {
-          styleAttr = `style="color: rgb(${styleObj.color})"`;
+          styleAttr = `style="--cell-color: rgb(${styleObj.color})"`;
+          cellClass += ' colored';
         }
         if (styleObj && styleObj.wrap) {
           cellClass += ' wrapped';
@@ -726,7 +740,8 @@ export class CSVEditor {
       tdCell.textContent = this.getDisplayValue(r, c);
       const styleObj = this.styles[cellRef];
       if (styleObj && styleObj.color) {
-        tdCell.style.color = `rgb(${styleObj.color})`;
+        tdCell.style.setProperty('--cell-color', `rgb(${styleObj.color})`);
+        tdCell.classList.add('colored');
       }
       this.formulaInput.value = this.getRawValue(r, c);
       if (changed) {
@@ -1790,8 +1805,8 @@ export class CSVEditor {
 
     const html = `
       <div class="csv-chart-header">
-        <h3>${type === 'pie' ? '🥧 ' : '📈 '}${editing ? 'Edit' : 'Create'} ${type === 'pie' ? 'pie chart' : 'graph'}</h3>
-        <button type="button" class="close-btn" id="chartDialogClose">&times;</button>
+        <h3>${editing ? 'Edit' : 'Create'} ${type === 'pie' ? 'pie chart' : 'graph'}</h3>
+        <button type="button" class="close-btn" id="chartDialogClose" aria-label="Close">${icon('close')}</button>
       </div>
       <div class="csv-chart-body">
         ${body}
@@ -1884,12 +1899,12 @@ export class CSVEditor {
               <button type="button" class="btn btn-sm btn-danger" data-act="delete">Delete</button>
             </div>
           </div>`).join('')
-      : '<p class="csv-chart-hint">No charts yet — use 📈 Graph or 🥧 Pie to create one.</p>';
+      : '<p class="csv-chart-hint">No charts yet — use Graph or Pie to create one.</p>';
 
     const dialog = this._openDialogShell(`
       <div class="csv-chart-header">
-        <h3>📊 Charts in this sheet</h3>
-        <button type="button" class="close-btn" id="chartDialogClose">&times;</button>
+        <h3>Charts in this sheet</h3>
+        <button type="button" class="close-btn" id="chartDialogClose" aria-label="Close">${icon('close')}</button>
       </div>
       <div class="csv-chart-body">
         ${rows}
@@ -1995,7 +2010,7 @@ export class CSVEditor {
   _updateChartsBtn() {
     const btn = this.container?.querySelector('#csvChartsBtn');
     if (!btn) return;
-    btn.textContent = this.charts.length ? `📊 Charts (${this.charts.length})` : '📊 Charts';
+    btn.textContent = this.charts.length ? `Charts (${this.charts.length})` : 'Charts';
   }
 
   /** Release document-level listeners and timers when the editor goes away. */

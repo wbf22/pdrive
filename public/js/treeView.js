@@ -1,7 +1,11 @@
+import { icon } from './icons.js'
+import { sheetIcon } from './fileKinds.js'
+
 export class TreeView {
   constructor(container, options = {}) {
     this.container = container
     this.onSelectFile = options.onSelectFile
+    this.onSelectFolder = options.onSelectFolder
     this.onContextMenu = options.onContextMenu
     this.fetchChildren = options.fetchChildren
     this.offline = false
@@ -99,7 +103,7 @@ export class TreeView {
       c.el.classList.add('dragging')
       this._ghost = document.createElement('div')
       this._ghost.className = 'tree-drag-ghost'
-      this._ghost.textContent = (c.isDir ? '📁 ' : '📄 ') + c.name
+      this._ghost.textContent = c.name
       document.body.appendChild(this._ghost)
       e.preventDefault()
     } else {
@@ -323,10 +327,13 @@ export class TreeView {
           return
         }
         e.stopPropagation()
+        const wasActive = this.activePath === path
         this.activePath = path
         this.refreshActiveHighlight()
         if (isDir) {
-          this.toggleExpand(path)
+          // Opening a folder keeps it expanded; clicking it again collapses it.
+          const opened = this.onSelectFolder ? this.onSelectFolder(path) : false
+          if (!opened || wasActive || !this.expandedPaths.has(path)) this.toggleExpand(path)
         } else {
           if (this.onSelectFile) this.onSelectFile(path)
         }
@@ -355,9 +362,7 @@ export class TreeView {
     const isActive = this.activePath === node.path
     const isDir = node.isDirectory
 
-    const icon = isDir
-      ? (isExpanded ? '📂' : '📁')
-      : this._getFileIcon(node.name)
+    const nodeIcon = isDir ? '<span class="tree-folder"></span>' : sheetIcon(node.name)
 
     let badge = ''
     if (node.offline && !isDir) {
@@ -374,13 +379,13 @@ export class TreeView {
     let html = `
       <li class="tree-item">
         <div class="tree-node ${isActive ? 'active' : ''}"
-             data-path="${node.path}"
+             data-path="${this._escapeHTML(node.path)}"
              data-isdir="${isDir}"
              data-name="${this._escapeHTML(node.name)}">
           ${isDir
-            ? `<span class="tree-toggle">${isExpanded ? '▼' : '►'}</span>`
+            ? `<span class="tree-toggle ${isExpanded ? 'expanded' : ''}">${icon('right')}</span>`
             : '<span class="tree-spacer"></span>'}
-          <span class="tree-icon">${icon}</span>
+          ${nodeIcon}
           <span class="tree-label">${this._escapeHTML(node.name)}</span>
           ${badge}
         </div>
@@ -398,24 +403,12 @@ export class TreeView {
     return html
   }
 
-  _getFileIcon(filename) {
-    const ext = filename.split('.').pop().toLowerCase()
-    switch (ext) {
-      case 'csv': return '📊'
-      case 'md': return '📝'
-      case 'png': case 'jpg': case 'jpeg': case 'gif': case 'svg': case 'webp': return '🖼️'
-      case 'pdf': return '📕'
-      case 'docx': return '📘'
-      case 'js': case 'json': case 'html': case 'css': case 'py': return '⚡'
-      default: return '📄'
-    }
-  }
-
   _escapeHTML(str) {
     if (!str) return ''
     return String(str)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
   }
 }
