@@ -3,6 +3,7 @@
  */
 import { icon } from '../icons.js';
 import { loadScript } from '../lazyLoad.js';
+import { initWrapToggle, wrapButton } from './wrapToggle.js';
 
 const MARKED_SRC = '/lib/marked.min.js';
 
@@ -25,7 +26,7 @@ export class MarkdownEditor {
             <button class="btn btn-sm ${this.mode === 'raw' ? 'active' : ''}" id="mdModeRaw">Write</button>
             <button class="btn btn-sm ${this.mode === 'split' ? 'active' : ''}" id="mdModeSplit">Both</button>
           </div>
-          <div class="tool-end"><button class="btn btn-primary btn-sm" id="mdSaveBtn">Save</button></div>
+          <div class="tool-end">${wrapButton()}<button class="btn btn-primary btn-sm" id="mdSaveBtn">Save</button></div>
         </div>
         <div class="toolbar md-format">
           <div class="tool-scroll">
@@ -60,6 +61,13 @@ export class MarkdownEditor {
 
     this.textarea = this.container.querySelector('#mdTextarea');
     this.preview = this.container.querySelector('#mdPreview');
+
+    initWrapToggle({
+      wrapper: this.container.querySelector('.md-editor-wrapper'),
+      textarea: this.textarea,
+      key: 'pdrive_wrap_notes',
+      initial: true,
+    });
 
     // Kick off loading the markdown parser up front so the first render is fast.
     this._markedReady = loadScript(MARKED_SRC);

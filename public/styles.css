@@ -1324,6 +1324,7 @@ button:disabled {
 
 /* ----- Text ----- */
 .editor-main {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -1353,8 +1354,40 @@ button:disabled {
   resize: none;
 }
 
-.code-textarea {
+.code-textarea,
+.md-textarea,
+.line-measure {
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+}
+
+.no-wrap .code-textarea,
+.no-wrap .md-textarea {
   white-space: pre;
+}
+
+/* Hidden copy of the text, used to line the numbers up with wrapped lines. */
+.line-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 0;
+  padding: 0 16px;
+  overflow: hidden;
+  font: 14px/1.55 var(--font-mono);
+  visibility: hidden;
+}
+
+#editorStats {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.toolbar .btn.wrap-btn[aria-pressed="true"] {
+  background: var(--active);
+  border-color: var(--kind-text);
+  color: var(--kind-text);
 }
 
 /* ----- Pages: PDF ----- */
@@ -1847,6 +1880,27 @@ button:disabled {
 .md-preview pre code {
   padding: 0;
   background-color: transparent;
+}
+
+/* Reading view: Wrap is about code and tables. Ordinary text always wraps. */
+.md-preview pre code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.no-wrap .md-preview pre code {
+  white-space: pre;
+}
+
+.no-wrap .md-preview table {
+  display: block;
+  width: max-content;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.md-editor-wrapper:has(.mode-preview):not(:has(.md-preview :is(pre, table))) .wrap-btn {
+  display: none;
 }
 
 .md-preview ul,
@@ -2736,12 +2790,26 @@ button:disabled {
     min-height: 36px;
   }
 
+  /* Read, Write, Both, Wrap and Save share one row on the narrowest phones. */
+  @media (max-width: 350px) {
+    .md-editor-wrapper .toolbar:first-child {
+      gap: 6px;
+      padding-inline: 8px;
+    }
+
+    .md-editor-wrapper .toolbar:first-child .btn {
+      min-width: 0;
+      padding: 0 8px;
+    }
+  }
+
   .code-textarea,
   .md-textarea {
     font-size: 16px;
   }
 
-  .line-numbers {
+  .line-numbers,
+  .line-measure {
     font-size: 16px;
   }
 

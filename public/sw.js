@@ -1,4 +1,4 @@
-const VERSION = 'pdrive-v51'
+const VERSION = 'pdrive-v52'
 const CACHE_NAME = `pdrive-${VERSION}`
 
 // App shell precached on install so the first offline load works.
@@ -25,6 +25,7 @@ const APP_SHELL = [
   '/js/treeView.js',
   '/js/pinchZoom.js',
   '/js/fullscreen.js',
+  '/js/editors/wrapToggle.js',
   '/js/editors/textEditor.js',
   '/js/editors/imageViewer.js',
   '/js/editors/imageEditor.js',
