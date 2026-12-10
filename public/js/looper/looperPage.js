@@ -275,13 +275,13 @@ export class LooperPage {
     const box = this.container.querySelector('#looperLayers')
     if (!box) return
     const { layers } = this.loop
-    const removable = !this.loop.beats && this.song.loops.length > 1
+    const removable = this.loop.beats || this.song.loops.length > 1
     box.innerHTML = layers.map((layer, index) => `
       <div class="looper-layer">
         <span>Layer ${layer.number}${index === layers.length - 1 ? ' <span class="looper-muted">(latest)</span>' : ''}</span>
         <button class="btn btn-outline looper-icon-btn" data-action="delete-layer" data-id="${layer.id}" aria-label="Delete layer ${layer.number}">🗑</button>
       </div>`).join('') + (removable
-      ? '<button class="btn btn-outline" data-action="remove-loop" data-nav>Remove this empty loop</button>'
+      ? `<button class="btn btn-outline looper-delete-loop" data-action="delete-loop" data-nav>Delete Loop ${this.loop.number}</button>`
       : '')
     this.peaks = null
   }
@@ -523,7 +523,7 @@ export class LooperPage {
       loop.nextLayer = 1
       this.engine.stop()
     }
-    await store.deleteLayer(song, layerId)
+    await store.deleteLayers(song, [layerId])
     this.renderLayers()
     this.renderControls()
   }
@@ -554,13 +554,31 @@ export class LooperPage {
     this.selectLoop(this.loopIndex + 1)
   }
 
-  async removeLoop() {
-    if (this.loop.beats || this.song.loops.length < 2) return
+  async deleteLoop() {
+    const { loop, song } = this
+    if (loop.beats) {
+      const count = loop.layers.length
+      const ok = await this.hooks.confirm(
+        `Delete Loop ${loop.number}?`,
+        `Loop ${loop.number} and its ${count} layer${count === 1 ? '' : 's'} will be deleted from this song.`,
+        'Delete',
+      )
+      if (!ok || this.song !== song) return
+    }
     this.engine.stop()
     await this.saves
-    this.song.loops.splice(this.loopIndex, 1)
-    this.loopIndex = Math.min(this.loopIndex, this.song.loops.length - 1)
-    await store.saveSong(this.song)
+    const index = song.loops.indexOf(loop)
+    if (index < 0) return
+    song.loops.splice(index, 1)
+    // Other loops keep their numbers, so their uploaded files keep their names.
+    if (song.loops.length === 0) {
+      song.loops.push(newLoop(1))
+      song.nextLoop = 2
+    }
+    const layerIds = loop.layers.map(layer => layer.id)
+    for (const id of layerIds) this.engine.removeLayer(loop.id, id)
+    this.loopIndex = Math.min(index, song.loops.length - 1)
+    await store.deleteLayers(song, layerIds)
     this.showLoop()
   }
 
@@ -850,7 +868,7 @@ export class LooperPage {
       'play': () => this.togglePlay(),
       'select-loop': () => this.selectLoop(Number(index)),
       'next-loop': () => this.nextLoop(),
-      'remove-loop': () => this.removeLoop(),
+      'delete-loop': () => this.deleteLoop(),
       'delete-layer': () => this.deleteLayer(id),
       'tempo-down': () => this.setTempo(this.song.tempo - 1),
       'tempo-up': () => this.setTempo(this.song.tempo + 1),

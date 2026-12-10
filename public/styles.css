@@ -2044,6 +2044,10 @@ body {
   border-radius: 8px;
 }
 
+.looper .looper-delete-loop {
+  color: var(--danger);
+}
+
 .looper-timing summary {
   min-height: 44px;
   line-height: 44px;

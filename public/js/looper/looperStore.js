@@ -78,11 +78,11 @@ export async function saveLayer(song, layerId, blob) {
   return done(tx)
 }
 
-export async function deleteLayer(song, layerId) {
+export async function deleteLayers(song, layerIds) {
   song.revision = (song.revision || 0) + 1
   const db = await openDB()
   const tx = db.transaction(['songs', 'audio'], 'readwrite')
-  tx.objectStore('audio').delete(layerId)
+  for (const id of layerIds) tx.objectStore('audio').delete(id)
   tx.objectStore('songs').put(song)
   return done(tx)
 }

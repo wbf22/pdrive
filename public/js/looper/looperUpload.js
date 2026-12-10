@@ -90,7 +90,8 @@ export async function uploadSong(song, folder, onProgress) {
   const expected = new Set([...layers, ...generated].map(file => file.path))
 
   const stale = Object.keys(state.uploaded).filter(path => !expected.has(path))
-  const newLayers = layers.filter(file => !state.uploaded[file.path])
+  // Compared by layer id, since a re-recorded loop reuses the old file names.
+  const newLayers = layers.filter(file => state.uploaded[file.path] !== file.layer.id)
   const newGenerated = generated.filter(file => state.uploaded[file.path] !== revision)
   const total = newLayers.length + newGenerated.length
   let finished = 0
@@ -106,7 +107,7 @@ export async function uploadSong(song, folder, onProgress) {
     if (!blob) throw new Error(`Audio missing for ${path.split('/').pop()}`)
     onProgress(finished, total)
     await api.uploadFile(path, blob)
-    state.uploaded[path] = revision
+    state.uploaded[path] = layer.id
     await store.saveSyncState(state)
     finished++
   }
