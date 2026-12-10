@@ -22,6 +22,62 @@ export function applyFade(samples, index, frames, direction) {
   }
 }
 
+// ----- Finding the recording delay -----------------------------------
+// A short rising tone: unlike a click, it can be picked out of a noisy room.
+export function makeChirp(sampleRate) {
+  const seconds = 0.04
+  const [low, high] = [1500, 6000]
+  return Float32Array.from({ length: Math.round(seconds * sampleRate) }, (_, i) => {
+    const t = i / sampleRate
+    const fade = Math.sin(Math.PI * t / seconds) ** 2
+    return fade * Math.sin(2 * Math.PI * (low * t + (high - low) * t * t / (2 * seconds)))
+  })
+}
+
+// Where the chirp starts in a recording, in frames, or null if it isn't clearly there.
+export function findDelay(recording, chirp) {
+  const count = recording.length - chirp.length
+  if (count <= 0) return null
+  const match = new Float32Array(count)
+  let best = 0
+  let energy = 0
+  for (let lag = 0; lag < count; lag++) {
+    let sum = 0
+    for (let i = 0; i < chirp.length; i++) sum += recording[lag + i] * chirp[i]
+    match[lag] = Math.abs(sum)
+    best = Math.max(best, match[lag])
+    energy += sum * sum
+  }
+  if (best === 0 || best < 7 * Math.sqrt(energy / count)) return null
+  // An echo can be louder than the sound itself, so take the first strong match.
+  let at = match.findIndex(value => value >= best * 0.6)
+  const stop = Math.min(count, at + (chirp.length >> 4))
+  for (let i = at; i < stop; i++) if (match[i] > match[at]) at = i
+  return at
+}
+
+// The delay most chirps agree on, or null if they don't.
+export function steadyDelay(delaysMs, expected) {
+  if (delaysMs.length === 0) return null
+  const sorted = [...delaysMs].sort((a, b) => a - b)
+  const middle = sorted[sorted.length >> 1]
+  const agreeing = sorted.filter(ms => Math.abs(ms - middle) <= 4)
+  if (agreeing.length < expected * 0.6) return null
+  return Math.round(agreeing.reduce((sum, ms) => sum + ms, 0) / agreeing.length)
+}
+
+export const FADE_SECONDS = 0.005
+
+// Trims a layer to the loop's length, or pads it with silence. Takes and
+// returns plain samples and leaves the original alone.
+export function fitToLength(samples, frames, sampleRate) {
+  if (samples.length === frames) return samples
+  const out = new Float32Array(frames)
+  out.set(samples.subarray(0, frames))
+  if (samples.length > frames) applyFade(out, frames, Math.round(FADE_SECONDS * sampleRate), 'out')
+  return out
+}
+
 function writeString(view, offset, text) {
   for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i))
 }
@@ -119,13 +175,14 @@ export function renderSong(song, layerAudio, sampleRate) {
   let beatCursor = 0
   for (const loop of song.loops) {
     if (!loop.beats || loop.layers.length === 0) continue
+    const passFrames = framesForBeats(loop.beats, song.tempo, sampleRate)
     const layers = loop.layers
       .map(layer => layerAudio.get(layer.id))
       .filter(Boolean)
       .map(audio => resample(audio.samples, audio.sampleRate, sampleRate))
+      .map(samples => fitToLength(samples, passFrames, sampleRate))
     for (let pass = 0; pass < loop.repeats; pass++) {
       const offset = Math.round(beatCursor * beat * sampleRate)
-      const passFrames = framesForBeats(loop.beats, song.tempo, sampleRate)
       for (const samples of layers) {
         const count = Math.min(samples.length, passFrames, total - offset)
         for (let i = 0; i < count; i++) mix[offset + i] += samples[i]

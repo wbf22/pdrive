@@ -1,12 +1,11 @@
 // Metronome, transport and recording. Everything is scheduled against the
 // AudioContext clock, so timing holds up however busy the main thread gets.
-import { applyFade, beatDuration, framesForBeats, nearestBeat } from './audioUtils.js'
+import { FADE_SECONDS, applyFade, beatDuration, framesForBeats, nearestBeat } from './audioUtils.js'
 
 const LOOKAHEAD = 0.25
 const TICK_MS = 40
 const START_DELAY = 0.1
 const MIN_OVERDUB_SECONDS = 0.1
-const FADE_SECONDS = 0.005
 const CAPTURE_TIMEOUT_MS = 2000
 const LATENCY_SAMPLES = 50
 
@@ -97,9 +96,11 @@ class CaptureBuffer {
 }
 
 export class LooperEngine {
-  constructor({ onLayer, onTransportEnd, latencyNudgeMs = 0 }) {
+  constructor({ onLayer, onTransportEnd, overdubOnce = false, delayMs = null, latencyNudgeMs = 0 }) {
     this.onLayer = onLayer
     this.onTransportEnd = onTransportEnd
+    this.overdubOnce = overdubOnce // stop overdubs by themselves at the end of the loop
+    this.delayMs = delayMs
     this.latencyNudgeMs = latencyNudgeMs
     this.ctx = null
     this.tempo = 120
@@ -201,8 +202,10 @@ export class LooperEngine {
   }
 
   // How far behind the click a player's sound arrives: heard through the
-  // output, then played back in through the mic.
+  // output, then played back in through the mic. Browsers guess low on many
+  // phones, so a delay found by the timing check is used instead when there is one.
   roundTripLatency() {
+    if (this.delayMs !== null) return this.delayMs / 1000
     return Math.max(0, (this.autoLatencyMs() + this.latencyNudgeMs) / 1000)
   }
 
@@ -227,6 +230,14 @@ export class LooperEngine {
     const ids = this.loopLayers.get(loopId) || []
     if (!ids.includes(layerId)) ids.push(layerId)
     this.loopLayers.set(loopId, ids)
+  }
+
+  // Layers are never changed in place, so a copy can share the same audio.
+  copyLayer(fromLayerId, loopId, layerId) {
+    const buffer = this.buffers.get(fromLayerId)
+    if (!buffer) return
+    this.buffers.set(layerId, buffer)
+    this.loopLayers.set(loopId, [...(this.loopLayers.get(loopId) || []), layerId])
   }
 
   layerBuffers(loopId) {
@@ -364,9 +375,18 @@ export class LooperEngine {
     if (!buffer || at >= cycle.end) return
     const node = this.ctx.createBufferSource()
     node.buffer = buffer
-    node.connect(this.master)
     this._track(node, layerId)
     node.start(at, Math.max(0, at - cycle.start))
+    if (buffer.duration <= cycle.end - cycle.start + 0.001) {
+      node.connect(this.master)
+      return
+    }
+    // The loop has been trimmed shorter than this layer, so end it with the loop.
+    const gain = this.ctx.createGain()
+    gain.gain.setValueAtTime(1, Math.max(at, cycle.end - FADE_SECONDS))
+    gain.gain.linearRampToValueAtTime(0, cycle.end)
+    node.connect(gain).connect(this.master)
+    node.stop(cycle.end)
   }
 
   _track(node, layerId) {
@@ -460,11 +480,15 @@ export class LooperEngine {
     if (position) {
       const startedAt = this.ctx.currentTime
       this.capture.begin(Math.floor(startedAt * this.sampleRate))
+      // Pressed just ahead of the top, a single pass means the one coming up,
+      // not the sliver that's left of this one.
+      const waitForTop = this.overdubOnce && beats > 1 && position.end - startedAt < beat
+      const passStart = waitForTop ? position.end : position.start
       this.overdub = {
         loopId, beats, startedAt, latency: null,
-        passStart: position.start,
-        passEnd: position.end,
-        fadeInFrom: startedAt,
+        passStart,
+        passEnd: passStart + beats * beat,
+        fadeInFrom: waitForTop ? null : startedAt,
       }
       return
     }
@@ -494,8 +518,9 @@ export class LooperEngine {
   _advanceOverdub(horizon) {
     const od = this.overdub
     if (!od) return
-    while (od.passEnd < horizon) {
+    while (!od.finished && od.passEnd < horizon) {
       this._settleLatency(od)
+      od.finished = this.overdubOnce
       this._closePass({
         loopId: od.loopId,
         beats: od.beats,
@@ -504,18 +529,25 @@ export class LooperEngine {
         latency: od.latency,
         preview: true,
         fadeInAt: od.fadeInFrom,
-        fadeOut: false,
+        fadeOut: od.finished,
       })
+      if (od.finished) break
       od.passStart = od.passEnd
       od.passEnd = od.passStart + od.beats * beatDuration(this.tempo)
       od.fadeInFrom = null
     }
+    // The last pass is closed a little early. It's over once the player hears the end.
+    if (od.finished && this.heardTime >= od.passEnd) this.stopOverdub()
   }
 
   stopOverdub() {
     const od = this.overdub
     if (!od) return
     this.overdub = null
+    if (od.finished) {
+      this._releaseCaptureIfIdle()
+      return
+    }
     this._settleLatency(od)
     const end = Math.min(this.heardTime, od.passEnd)
     const recordedFrom = Math.max(od.passStart, od.startedAt)

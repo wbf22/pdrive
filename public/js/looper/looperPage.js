@@ -3,13 +3,17 @@ import * as api from '../api.js'
 import { icon } from '../icons.js'
 import * as store from './looperStore.js'
 import { LooperEngine } from './looperEngine.js'
-import { beatDuration, decodeWav, encodeWav, expandArrangement, songDurationBeats } from './audioUtils.js'
+import { beatDuration, decodeWav, encodeWav, expandArrangement, framesForBeats, songDurationBeats } from './audioUtils.js'
+import { COUNT_BEATS, MAX_DELAY_MS, TimingCheck } from './timingCheck.js'
 import { safeName, targetConflicts, targetFolder, uploadSong } from './looperUpload.js'
 
 const MIN_TEMPO = 30
 const MAX_TEMPO = 300
 const MAX_REPEATS = 99
-const NUDGE_KEY = 'pdrive_looper_latency_nudge'
+const MAX_LOOP_BEATS = 512
+const ONCE_KEY = 'pdrive_looper_overdub_once'
+const DELAY_KEY = 'pdrive_looper_delay'
+const NUDGE_KEY = 'pdrive_looper_latency_nudge' // from before the delay could be measured
 const FOLDER_KEY = 'pdrive_looper_last_folder'
 const DEFAULT_FOLDER = '/Looper'
 const STATUS_LABELS = {
@@ -38,6 +42,11 @@ function newLoop(number) {
   return { id: newId(), number, beats: null, repeats: 1, layers: [], nextLayer: 1 }
 }
 
+function savedDelay() {
+  const saved = localStorage.getItem(DELAY_KEY)
+  return saved === null ? null : Number(saved)
+}
+
 export class LooperPage {
   // hooks: toast(msg), confirm(title, msg, okLabel) => Promise<bool>,
   // connect() => Promise<'ok'|'offline'|'login'>, onUploaded()
@@ -52,10 +61,13 @@ export class LooperPage {
     this.uploading = false
     this.picker = null
     this.engine = new LooperEngine({
+      overdubOnce: localStorage.getItem(ONCE_KEY) !== 'off',
+      delayMs: savedDelay(),
       latencyNudgeMs: Number(localStorage.getItem(NUDGE_KEY)) || 0,
       onLayer: layer => this.handleLayer(layer),
       onTransportEnd: () => this.renderControls(),
     })
+    this.timing = new TimingCheck(this.engine)
     this.onClick = event => this.handleClick(event)
     this.onChange = event => this.handleChange(event)
     this.onSubmit = event => this.handleSubmit(event)
@@ -76,6 +88,7 @@ export class LooperPage {
     this.container.removeEventListener('submit', this.onSubmit)
     document.removeEventListener('visibilitychange', this.onVisibility)
     this.releaseWakeLock()
+    this.timing.stop()
     this.engine.destroy()
   }
 
@@ -136,6 +149,10 @@ export class LooperPage {
         </form>
         <div class="looper-song-list">
           ${rows.join('') || '<p class="looper-muted looper-empty">No songs yet. Songs stay on this device until you upload them.</p>'}
+        </div>
+        <div class="looper-delay-row">
+          <span class="looper-muted">Recordings landing late against the click?</span>
+          ${this.timingButton()}
         </div>
       </div>`
   }
@@ -231,6 +248,7 @@ export class LooperPage {
             <select id="looperUnit" class="form-input" data-meter aria-label="Beat unit">${unitOptions}</select>
           </div>
           <button class="btn btn-outline looper-click-toggle" data-action="toggle-click"></button>
+          ${this.timingButton()}
         </div>
         <p class="looper-muted looper-lock-note hidden" id="looperLockNote">Tempo and time signature are set once a song has audio.</p>
         <div class="looper-tabs" id="looperTabs"></div>
@@ -238,28 +256,30 @@ export class LooperPage {
           <div class="looper-readout" id="looperReadout" aria-live="polite"></div>
           <div class="looper-beats" id="looperBeatDots"></div>
           <canvas class="looper-wave" id="looperWave"></canvas>
+          <div class="looper-length hidden" id="looperLength">
+            <p class="looper-muted" id="looperLengthText" role="status"></p>
+            <div class="looper-length-buttons">
+              <button class="btn btn-outline" data-action="length-bar-down" aria-label="Shorten the loop by one bar">− Bar</button>
+              <button class="btn btn-outline" data-action="length-beat-down" aria-label="Shorten the loop by one beat">− Beat</button>
+              <button class="btn btn-outline" data-action="length-beat-up" aria-label="Lengthen the loop by one beat">+ Beat</button>
+              <button class="btn btn-outline" data-action="length-bar-up" aria-label="Lengthen the loop by one bar">+ Bar</button>
+            </div>
+          </div>
         </div>
         <div class="looper-transport">
           <button class="looper-main-btn" id="looperMain" data-action="main"></button>
-          <button class="btn btn-outline looper-play-btn" id="looperPlay" data-action="play"></button>
+          <div class="looper-transport-row">
+            <button class="btn btn-outline looper-play-btn" id="looperPlay" data-action="play"></button>
+            <button class="btn btn-outline looper-once" id="looperOnce" data-action="toggle-once" title="Overdubs stop recording by themselves at the end of the loop">Overdub once</button>
+          </div>
         </div>
         <p class="looper-muted looper-hint">Wear headphones. On speakers, the mic also records the click and the loop.</p>
         <div class="looper-layers" id="looperLayers"></div>
-        <details class="looper-timing">
-          <summary>Recording timing</summary>
-          <p class="looper-muted">If takes sound late against the click, raise this. If they sound early, lower it. Applies to new recordings.</p>
-          <div class="looper-nudge">
-            <button class="btn btn-outline looper-icon-btn" data-action="nudge-down" aria-label="Lower by 5 milliseconds">−</button>
-            <span id="looperNudge"></span>
-            <button class="btn btn-outline looper-icon-btn" data-action="nudge-up" aria-label="Raise by 5 milliseconds">+</button>
-          </div>
-        </details>
       </div>`
     this.peaks = null
     this.renderTabs()
     this.renderLayers()
     this.renderControls()
-    this.renderNudge()
   }
 
   renderTabs() {
@@ -286,15 +306,6 @@ export class LooperPage {
     this.peaks = null
   }
 
-  renderNudge() {
-    const label = this.container.querySelector('#looperNudge')
-    if (!label) return
-    const nudge = this.engine.latencyNudgeMs
-    const auto = Math.round(this.engine.autoLatencyMs())
-    const measured = this.engine.ctx ? `${auto} ms measured` : 'measured when you start'
-    label.textContent = `${nudge >= 0 ? '+' : ''}${nudge} ms (${measured})`
-  }
-
   renderControls() {
     if (this.view === 'song') return this.renderSongControls()
     const main = this.container.querySelector('#looperMain')
@@ -316,6 +327,11 @@ export class LooperPage {
     play.innerHTML = running ? `${icon('stop')}Stop` : `${icon('play')}${recordedLoop ? 'Play loop' : 'Metronome'}`
     play.disabled = phase === 'countin' || phase === 'recording'
 
+    this.renderLength(busy)
+    const once = this.container.querySelector('#looperOnce')
+    once.classList.toggle('hidden', !recordedLoop)
+    once.setAttribute('aria-pressed', this.engine.overdubOnce)
+
     this.container.querySelectorAll('[data-nav]').forEach(el => {
       if (busy) el.disabled = true
       else if (el.dataset.action !== 'next-loop') el.disabled = false
@@ -325,8 +341,23 @@ export class LooperPage {
     this.container.querySelectorAll('[data-meter]').forEach(el => { el.disabled = locked || busy })
     this.container.querySelector('#looperLockNote').classList.toggle('hidden', !locked)
     this.renderClickToggle()
-    this.renderNudge()
     this.renderDots()
+  }
+
+  renderLength(busy) {
+    const { beats, layers } = this.loop
+    this.container.querySelector('#looperLength').classList.toggle('hidden', !beats)
+    if (!beats) return
+    const bar = this.song.beatsPerMeasure
+    const trimmed = Math.max(0, ...layers.map(layer => layer.beats || 0)) - beats
+    this.container.querySelector('#looperLengthText').textContent = trimmed > 0
+      ? `Length: ${this.describeLength(beats)}. ${this.describeLength(trimmed)} trimmed off the end; use + to bring it back.`
+      : `Length: ${this.describeLength(beats)}. Trim the end here if you stopped late.`
+    const steps = { 'bar-down': -bar, 'beat-down': -1, 'beat-up': 1, 'bar-up': bar }
+    for (const [name, step] of Object.entries(steps)) {
+      this.container.querySelector(`[data-action="length-${name}"]`).disabled =
+        busy || beats + step < 1 || beats + step > MAX_LOOP_BEATS
+    }
   }
 
   renderClickToggle() {
@@ -347,7 +378,7 @@ export class LooperPage {
   animate() {
     if (this.frame === null) return
     this.frame = requestAnimationFrame(() => this.animate())
-    if (this.view === 'list') return
+    if (this.view === 'list' || this.view === 'timing') return
     const phase = this.engine.phase
     if (phase !== this.lastPhase) {
       this.lastPhase = phase
@@ -394,11 +425,25 @@ export class LooperPage {
     return parts.join(', ')
   }
 
+  // Only the loop's length changes. Layers keep all their audio, so a trim can be undone.
+  async changeLength(step) {
+    const { song, loop } = this
+    const beats = loop.beats + step
+    if (!loop.beats || beats < 1 || beats > MAX_LOOP_BEATS) return
+    // Layers from before loops could be resized are as long as the loop was.
+    for (const layer of loop.layers) layer.beats ??= loop.beats
+    loop.beats = beats
+    if (this.engine.phase === 'playing') this.engine.play(loop.id, beats)
+    this.renderControls()
+    await this.saves
+    await store.saveSong(song)
+  }
+
   computePeaks(width) {
     const peaks = new Float32Array(width)
     for (const buffer of this.engine.layerBuffers(this.loop.id)) {
       const data = buffer.getChannelData(0)
-      const step = data.length / width
+      const step = framesForBeats(this.loop.beats, this.song.tempo, buffer.sampleRate) / width
       for (let x = 0; x < width; x++) {
         let peak = 0
         const end = Math.min(data.length, Math.ceil((x + 1) * step))
@@ -425,16 +470,16 @@ export class LooperPage {
       canvas.height = height
       this.peaks = null
     }
-    const layerCount = this.engine.layerBuffers(this.loop.id).length
-    if (!this.peaks || this.peaksLayerCount !== layerCount) {
-      this.peaks = this.computePeaks(width)
-      this.peaksLayerCount = layerCount
-    }
-    const style = getComputedStyle(this.container)
     const ctx = canvas.getContext('2d')
     ctx.clearRect(0, 0, width, height)
     const { beats } = this.loop
     if (!beats) return
+    const peaksFor = `${this.engine.layerBuffers(this.loop.id).length}/${beats}`
+    if (!this.peaks || this.peaksFor !== peaksFor) {
+      this.peaks = this.computePeaks(width)
+      this.peaksFor = peaksFor
+    }
+    const style = getComputedStyle(this.container)
     for (let beat = 0; beat < beats; beat++) {
       const x = Math.round(beat / beats * width)
       ctx.fillStyle = style.getPropertyValue(beat % this.song.beatsPerMeasure === 0 ? '--muted' : '--active')
@@ -493,8 +538,9 @@ export class LooperPage {
     const song = this.recordingSong
     const loop = song && song.loops.find(candidate => candidate.id === loopId)
     if (!loop) return
-    loop.beats = beats
-    loop.layers.push({ id: layerId, number: loop.nextLayer++, sampleRate })
+    // The loop may already have been trimmed while this layer was finishing.
+    loop.beats = loop.beats || beats
+    loop.layers.push({ id: layerId, number: loop.nextLayer++, sampleRate, beats })
     this.saves = this.saves.then(async () => {
       const blob = new Blob([encodeWav(samples, sampleRate)], { type: 'audio/wav' })
       await store.saveLayer(song, layerId, blob)
@@ -554,8 +600,8 @@ export class LooperPage {
     this.selectLoop(this.loopIndex + 1)
   }
 
-  async deleteLoop() {
-    const { loop, song } = this
+  async deleteLoop(loop = this.loop) {
+    const { song, loop: openLoop } = this
     if (loop.beats) {
       const count = loop.layers.length
       const ok = await this.hooks.confirm(
@@ -577,15 +623,264 @@ export class LooperPage {
     }
     const layerIds = loop.layers.map(layer => layer.id)
     for (const id of layerIds) this.engine.removeLayer(loop.id, id)
-    this.loopIndex = Math.min(index, song.loops.length - 1)
+    const openIndex = song.loops.indexOf(openLoop)
+    this.loopIndex = openIndex >= 0 ? openIndex : Math.min(index, song.loops.length - 1)
     await store.deleteLayers(song, layerIds)
-    this.showLoop()
+    if (this.song !== song) return
+    if (this.view === 'song') this.renderSongView()
+    else this.showLoop()
   }
 
-  setNudge(value) {
-    this.engine.latencyNudgeMs = value
-    localStorage.setItem(NUDGE_KEY, String(value))
-    this.renderNudge()
+  // Changes the order the song plays in. Loops keep their numbers, so their
+  // uploaded files keep their names.
+  async moveLoop(id, step) {
+    const { song, loop: openLoop } = this
+    const recorded = song.loops.filter(loop => loop.beats)
+    const at = recorded.findIndex(loop => loop.id === id)
+    const other = recorded[at + step]
+    if (at < 0 || !other) return
+    const from = song.loops.indexOf(recorded[at])
+    const to = song.loops.indexOf(other)
+    song.loops[from] = other
+    song.loops[to] = recorded[at]
+    this.loopIndex = song.loops.indexOf(openLoop)
+    this.engine.stop()
+    this.renderSongView()
+    const row = this.container.querySelector(`[data-loop-row="${id}"]`)
+    row.scrollIntoView({ block: 'nearest' })
+    const button = row.querySelector(`[data-action="${step < 0 ? 'loop-up' : 'loop-down'}"]:not(:disabled)`)
+    if (button) button.focus({ preventScroll: true })
+    await this.saves
+    await store.saveSong(song)
+    this.refreshUpload()
+  }
+
+  // The copy has its own audio, so either one can be changed or deleted freely.
+  async duplicateLoop(id) {
+    const { song } = this
+    const loop = song.loops.find(candidate => candidate.id === id)
+    if (!loop) return
+    this.engine.stop()
+    await this.saves
+    const copy = { ...loop, id: newId(), layers: loop.layers.map(layer => ({ ...layer, id: newId() })) }
+    const audio = []
+    try {
+      for (const [i, layer] of loop.layers.entries()) {
+        const blob = await store.getAudio(layer.id)
+        if (!blob) throw new Error(`the audio for layer ${layer.number} is missing`)
+        audio.push({ id: copy.layers[i].id, blob })
+      }
+    } catch (err) {
+      this.hooks.toast(`Could not duplicate Loop ${loop.number}: ${err.message}`)
+      return
+    }
+    if (this.song !== song || !song.loops.includes(loop)) return
+    const openLoop = this.loop
+    copy.number = song.nextLoop++
+    song.loops.splice(song.loops.indexOf(loop) + 1, 0, copy)
+    this.loopIndex = song.loops.indexOf(openLoop)
+    loop.layers.forEach((layer, i) => this.engine.copyLayer(layer.id, copy.id, copy.layers[i].id))
+    try {
+      await store.saveLoopCopy(song, audio)
+      this.hooks.toast(`Duplicated as Loop ${copy.number}`)
+    } catch (err) {
+      const current = this.song === song ? this.loop : null
+      song.loops.splice(song.loops.indexOf(copy), 1)
+      for (const layer of copy.layers) this.engine.removeLayer(copy.id, layer.id)
+      if (current) this.loopIndex = Math.max(0, song.loops.indexOf(current))
+      this.hooks.toast(`Could not duplicate Loop ${loop.number}: ${err.message}. This device may be out of storage.`)
+    }
+    if (this.song === song && this.view === 'song') this.renderSongView()
+  }
+
+  // ----- Recording delay ---------------------------------------------
+  timingButton() {
+    const { delayMs } = this.engine
+    return `<button class="btn btn-outline" data-action="show-timing" data-nav>Sync timing${delayMs === null ? '' : ` · ${delayMs} ms`}</button>`
+  }
+
+  // Opened from the song list or from a loop, and goes back to the same place.
+  showTiming() {
+    this.engine.stop()
+    this.acquireWakeLock()
+    this.view = 'timing'
+    this.timing.count = null
+    this.container.innerHTML = `
+      <div class="looper">
+        <div class="looper-header">
+          <button class="btn btn-outline" data-action="timing-back">‹ Back</button>
+          <span class="looper-song-title">Sync timing</span>
+        </div>
+        <p class="looper-muted">Sound takes a moment to leave the phone and come back in through the mic, which makes recordings land late. Find the delay once and new recordings are moved back into place.</p>
+        <div class="looper-delay">
+          <button class="btn btn-outline looper-icon-btn" data-action="delay-down" aria-label="Lower by 5 milliseconds">−</button>
+          <span id="looperDelay" role="status"></span>
+          <button class="btn btn-outline looper-icon-btn" data-action="delay-up" aria-label="Raise by 5 milliseconds">+</button>
+        </div>
+        <section class="looper-upload">
+          <h3>Measure it</h3>
+          <p class="looper-muted">Turn the media volume up and keep the room quiet. You'll hear 8 short chirps. If you record with headphones, plug them in and hold one earbud right against the mic.</p>
+          <button class="btn btn-primary" data-action="timing-measure">Measure</button>
+          <p class="looper-muted" id="looperMeasureMessage" role="status"></p>
+        </section>
+        <section class="looper-upload">
+          <h3>Or match it yourself</h3>
+          <p class="looper-muted">Listen to four clicks, then say “1, 2, 3, 4” along with the next four. Clapping works too.</p>
+          <button class="btn btn-outline" data-action="timing-count">Record 1, 2, 3, 4</button>
+          <p class="looper-readout hidden" id="looperCount" role="status"></p>
+          <div class="looper-match hidden" id="looperMatch">
+            <p class="looper-muted" id="looperMatchHelp"></p>
+            <canvas class="looper-wave looper-match-wave" id="looperMatchWave"></canvas>
+            <button class="btn btn-outline" data-action="timing-play"></button>
+          </div>
+        </section>
+        <p class="looper-muted">Headphones, Bluetooth and the phone's speaker all have different delays, so do this again when you switch.</p>
+        <button class="btn btn-outline" data-action="timing-reset">Clear and use the phone's own guess</button>
+      </div>`
+    this.setUpMatchDrag(this.container.querySelector('#looperMatchWave'))
+    this.renderDelay()
+  }
+
+  setDelay(ms) {
+    if (ms === null) {
+      localStorage.removeItem(DELAY_KEY)
+      localStorage.removeItem(NUDGE_KEY)
+      this.engine.latencyNudgeMs = 0
+      this.engine.delayMs = null
+    } else {
+      this.engine.delayMs = Math.max(0, Math.min(MAX_DELAY_MS, Math.round(ms)))
+      localStorage.setItem(DELAY_KEY, String(this.engine.delayMs))
+    }
+    this.renderDelay()
+    if (this.timing.playing) this.timing.playCount(this.matchDelay())
+  }
+
+  // Where the count is drawn: the saved delay, or the phone's guess until there is one.
+  matchDelay() {
+    return Math.min(MAX_DELAY_MS, this.engine.roundTripLatency() * 1000)
+  }
+
+  renderDelay() {
+    if (this.view !== 'timing') return
+    const { delayMs } = this.engine
+    this.container.querySelector('#looperDelay').textContent = delayMs === null ? 'Not measured yet' : `${delayMs} ms`
+    for (const action of ['delay-down', 'delay-up', 'timing-reset']) {
+      this.container.querySelector(`[data-action="${action}"]`).classList.toggle('hidden', delayMs === null)
+    }
+    this.drawMatch()
+  }
+
+  setTimingBusy(busy) {
+    for (const action of ['timing-measure', 'timing-count', 'timing-reset', 'delay-down', 'delay-up']) {
+      this.container.querySelector(`[data-action="${action}"]`).disabled = busy
+    }
+    if (busy) this.container.querySelector('#looperMatch').classList.add('hidden')
+  }
+
+  async measureDelay() {
+    const message = this.container.querySelector('#looperMeasureMessage')
+    this.setTimingBusy(true)
+    message.textContent = 'Starting the mic…'
+    let text = ''
+    try {
+      const result = await this.timing.measure(done => {
+        message.textContent = `Listening… ${Math.round(done * 100)}%`
+      })
+      if (!result) return
+      if (result.ms === null) {
+        text = "The mic couldn't hear the chirps clearly. If you didn't hear them either, turn up the media volume and take the phone off silent. With headphones, hold an earbud closer to the mic. You can also match it yourself below."
+      } else {
+        this.setDelay(result.ms)
+        text = `Measured ${result.ms} ms and saved. Try a recording.`
+      }
+    } catch (err) {
+      text = this.micErrorMessage(err)
+    }
+    if (!message.isConnected) return
+    message.textContent = text
+    this.finishTiming()
+  }
+
+  async recordCount() {
+    const readout = this.container.querySelector('#looperCount')
+    this.setTimingBusy(true)
+    readout.textContent = 'Get ready'
+    readout.classList.remove('hidden')
+    try {
+      const recorded = await this.timing.recordCount(beat => {
+        readout.textContent = beat < 0 ? `Listen… ${beat + COUNT_BEATS + 1}` : `Say “${beat}”`
+        readout.classList.toggle('looper-readout-rec', beat > 0)
+      })
+      if (!recorded) return
+    } catch (err) {
+      this.hooks.toast(this.micErrorMessage(err))
+    }
+    if (!readout.isConnected) return
+    readout.classList.add('hidden')
+    readout.classList.remove('looper-readout-rec')
+    this.finishTiming()
+  }
+
+  finishTiming() {
+    this.setTimingBusy(false)
+    const { count } = this.timing
+    this.container.querySelector('#looperMatch').classList.toggle('hidden', !count)
+    if (!count) return
+    this.container.querySelector('#looperMatchHelp').textContent = count.peak < 0.002
+      ? "That recording is almost silent. Check that the mic isn't covered and record again."
+      : 'Drag the sound left or right until each number starts on its line. Play it to check: the click and your voice should land together.'
+    this.renderCountPlay()
+    this.drawMatch()
+  }
+
+  renderCountPlay() {
+    const button = this.container.querySelector('[data-action="timing-play"]')
+    button.innerHTML = this.timing.playing ? `${icon('stop')}Stop` : `${icon('play')}Play with click`
+  }
+
+  async toggleCountPlay() {
+    if (this.timing.playing) this.timing.stopPlaying()
+    else await this.timing.playCount(this.matchDelay())
+    if (this.view === 'timing') this.renderCountPlay()
+  }
+
+  setUpMatchDrag(canvas) {
+    let drag = null
+    canvas.addEventListener('pointerdown', event => {
+      drag = { x: event.clientX, delay: this.matchDelay() }
+      canvas.setPointerCapture(event.pointerId)
+    })
+    canvas.addEventListener('pointermove', event => {
+      if (!drag || event.clientX === drag.x) return
+      const msPerPixel = this.timing.windowSeconds * 1000 / canvas.clientWidth
+      this.setDelay(drag.delay - (event.clientX - drag.x) * msPerPixel)
+    })
+    for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, () => { drag = null })
+  }
+
+  drawMatch() {
+    const canvas = this.container.querySelector('#looperMatchWave')
+    if (!canvas || !this.timing.count || !canvas.clientWidth) return
+    const scale = window.devicePixelRatio || 1
+    const width = canvas.width = Math.round(canvas.clientWidth * scale)
+    const height = canvas.height = Math.round(canvas.clientHeight * scale)
+    const style = getComputedStyle(this.container)
+    const ctx = canvas.getContext('2d')
+    const top = 22 * scale
+    const middle = (top + height) / 2
+    ctx.fillStyle = style.getPropertyValue('--kind-text')
+    this.timing.peaks(width, this.matchDelay()).forEach((peak, x) => {
+      const bar = Math.max(scale / 2, peak * (height - top) / 2)
+      ctx.fillRect(x, middle - bar, 1, bar * 2)
+    })
+    ctx.fillStyle = style.getPropertyValue('--warning')
+    ctx.font = `700 ${14 * scale}px ${style.fontFamily}`
+    ctx.textAlign = 'center'
+    for (let beat = 0; beat < COUNT_BEATS; beat++) {
+      const x = Math.round(this.timing.beatPosition(beat) * width)
+      ctx.fillRect(x, top, Math.ceil(2 * scale), height - top)
+      ctx.fillText(String(beat + 1), x + scale, 15 * scale)
+    }
   }
 
   // ----- Tempo and time signature ------------------------------------
@@ -627,7 +922,9 @@ export class LooperPage {
   renderSongView() {
     const { song } = this
     const recorded = song.loops.filter(loop => loop.beats)
-    const rows = recorded.map(loop => `
+    const scrollTop = this.container.querySelector('.looper')?.scrollTop || 0
+    const fixed = this.uploading ? 'disabled' : ''
+    const rows = recorded.map((loop, index) => `
       <div class="looper-song-loop" data-loop-row="${loop.id}">
         <button class="looper-song-loop-name" data-action="edit-loop" data-id="${loop.id}">
           <span>Loop ${loop.number}</span>
@@ -637,6 +934,12 @@ export class LooperPage {
           <button class="btn btn-outline looper-icon-btn" data-action="repeat-down" data-id="${loop.id}" aria-label="Fewer repeats of Loop ${loop.number}" ${loop.repeats <= 1 ? 'disabled' : ''}>−</button>
           <span class="looper-repeat-count">×${loop.repeats}</span>
           <button class="btn btn-outline looper-icon-btn" data-action="repeat-up" data-id="${loop.id}" aria-label="More repeats of Loop ${loop.number}" ${loop.repeats >= MAX_REPEATS ? 'disabled' : ''}>+</button>
+        </div>
+        <div class="looper-loop-actions">
+          <button class="btn looper-icon-btn" data-action="loop-up" data-id="${loop.id}" title="Move earlier" aria-label="Move Loop ${loop.number} earlier" ${index === 0 ? 'disabled' : fixed}>${icon('up')}</button>
+          <button class="btn looper-icon-btn" data-action="loop-down" data-id="${loop.id}" title="Move later" aria-label="Move Loop ${loop.number} later" ${index === recorded.length - 1 ? 'disabled' : fixed}>${icon('down')}</button>
+          <button class="btn" data-action="duplicate-loop" data-id="${loop.id}" aria-label="Duplicate Loop ${loop.number}" ${fixed}>${icon('copy')}Duplicate</button>
+          <button class="btn looper-icon-btn" data-action="delete-song-loop" data-id="${loop.id}" title="Delete" aria-label="Delete Loop ${loop.number}" ${fixed}>${icon('trash')}</button>
         </div>
         <div class="looper-loop-progress"><span data-loop-progress="${loop.id}"></span></div>
       </div>`).join('')
@@ -657,7 +960,14 @@ export class LooperPage {
              <div class="looper-song-loops">${rows}</div>
              ${this.uploadHTML()}`}
       </div>`
+    this.container.querySelector('.looper').scrollTop = scrollTop
     this.renderSongControls()
+  }
+
+  // The upload status depends on the saved revision, so it's redrawn after a save.
+  refreshUpload() {
+    const section = this.view === 'song' && this.container.querySelector('.looper-upload')
+    if (section) section.outerHTML = this.uploadHTML()
   }
 
   uploadHTML() {
@@ -869,6 +1179,10 @@ export class LooperPage {
       'select-loop': () => this.selectLoop(Number(index)),
       'next-loop': () => this.nextLoop(),
       'delete-loop': () => this.deleteLoop(),
+      'delete-song-loop': () => this.deleteLoop(this.song.loops.find(loop => loop.id === id)),
+      'duplicate-loop': () => this.duplicateLoop(id),
+      'loop-up': () => this.moveLoop(id, -1),
+      'loop-down': () => this.moveLoop(id, 1),
       'delete-layer': () => this.deleteLayer(id),
       'tempo-down': () => this.setTempo(this.song.tempo - 1),
       'tempo-up': () => this.setTempo(this.song.tempo + 1),
@@ -876,8 +1190,23 @@ export class LooperPage {
         this.engine.setClickEnabled(!this.engine.clickEnabled)
         this.renderClickToggle()
       },
-      'nudge-down': () => this.setNudge(this.engine.latencyNudgeMs - 5),
-      'nudge-up': () => this.setNudge(this.engine.latencyNudgeMs + 5),
+      'length-bar-down': () => this.changeLength(-this.song.beatsPerMeasure),
+      'length-beat-down': () => this.changeLength(-1),
+      'length-beat-up': () => this.changeLength(1),
+      'length-bar-up': () => this.changeLength(this.song.beatsPerMeasure),
+      'toggle-once': () => {
+        this.engine.overdubOnce = !this.engine.overdubOnce
+        localStorage.setItem(ONCE_KEY, this.engine.overdubOnce ? 'on' : 'off')
+        this.renderControls()
+      },
+      'show-timing': () => this.showTiming(),
+      'timing-back': () => { this.timing.stop(); this.song ? this.showLoop() : this.showList() },
+      'timing-measure': () => this.measureDelay(),
+      'timing-count': () => this.recordCount(),
+      'timing-play': () => this.toggleCountPlay(),
+      'timing-reset': () => this.setDelay(null),
+      'delay-down': () => this.setDelay(this.engine.delayMs - 5),
+      'delay-up': () => this.setDelay(this.engine.delayMs + 5),
       'song-play': () => this.toggleSongPlay(),
       'repeat-down': () => this.changeRepeats(id, -1),
       'repeat-up': () => this.changeRepeats(id, 1),

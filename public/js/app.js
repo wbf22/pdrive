@@ -1696,7 +1696,7 @@ class PDriveApp {
     try {
       const pending = await db.getPendingActions()
       if (pending.length > 0) {
-        this.showToast(`Syncing ${pending.length} offline change(s)...`)
+        this.showToast(`Uploading ${pending.length} offline file change(s)...`)
 
         for (const action of pending) {
           try {
@@ -1766,7 +1766,7 @@ class PDriveApp {
           }
         }
 
-        this.showToast('Sync complete!')
+        this.showToast('Offline file changes uploaded')
       }
 
       // Reconcile the offline cache against the server (deleted / modified files).

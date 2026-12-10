@@ -78,6 +78,16 @@ export async function saveLayer(song, layerId, blob) {
   return done(tx)
 }
 
+// copies: [{ id, blob }], the audio for a loop already added to the song.
+export async function saveLoopCopy(song, copies) {
+  song.revision = (song.revision || 0) + 1
+  const db = await openDB()
+  const tx = db.transaction(['songs', 'audio'], 'readwrite')
+  for (const { id, blob } of copies) tx.objectStore('audio').put({ id, songId: song.id, blob })
+  tx.objectStore('songs').put(song)
+  return done(tx)
+}
+
 export async function deleteLayers(song, layerIds) {
   song.revision = (song.revision || 0) + 1
   const db = await openDB()

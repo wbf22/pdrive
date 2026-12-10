@@ -3,7 +3,7 @@
 // picks up where it stopped.
 import * as api from '../api.js'
 import * as store from './looperStore.js'
-import { decodeWav, encodeWav, renderSong } from './audioUtils.js'
+import { decodeWav, encodeWav, fitToLength, framesForBeats, renderSong } from './audioUtils.js'
 
 export function safeName(name) {
   const cleaned = String(name).replace(/[/\\:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '')
@@ -16,6 +16,24 @@ export function targetFolder(folder, song) {
 
 function layerPath(loop, layer) {
   return `Loop ${loop.number}/Loop ${loop.number} - Layer ${layer.number}.wav`
+}
+
+// Whether the loop was trimmed or lengthened since this layer was recorded.
+function resized(loop, layer) {
+  return layer.beats !== undefined && layer.beats !== loop.beats
+}
+
+// What an uploaded layer file holds: which recording, cut to what length.
+function layerVersion(loop, layer) {
+  return resized(loop, layer) ? `${layer.id}@${loop.beats}` : layer.id
+}
+
+// Files match the loop's length, so they line up when dropped into a DAW.
+async function layerFile(song, loop, layer, blob) {
+  if (!resized(loop, layer)) return blob
+  const { samples, sampleRate } = decodeWav(await blob.arrayBuffer())
+  const frames = framesForBeats(loop.beats, song.tempo, sampleRate)
+  return new Blob([encodeWav(fitToLength(samples, frames, sampleRate), sampleRate)], { type: 'audio/wav' })
 }
 
 function songManifest(song) {
@@ -81,7 +99,7 @@ export async function uploadSong(song, folder, onProgress) {
   const revision = song.revision
   const layers = []
   for (const loop of song.loops) {
-    for (const layer of loop.layers) layers.push({ path: `${target}/${layerPath(loop, layer)}`, layer })
+    for (const layer of loop.layers) layers.push({ path: `${target}/${layerPath(loop, layer)}`, loop, layer, version: layerVersion(loop, layer) })
   }
   const generated = [
     { path: `${target}/song.json`, build: () => songManifest(song) },
@@ -90,8 +108,8 @@ export async function uploadSong(song, folder, onProgress) {
   const expected = new Set([...layers, ...generated].map(file => file.path))
 
   const stale = Object.keys(state.uploaded).filter(path => !expected.has(path))
-  // Compared by layer id, since a re-recorded loop reuses the old file names.
-  const newLayers = layers.filter(file => state.uploaded[file.path] !== file.layer.id)
+  // Compared by recording and length, since a re-recorded loop reuses the old file names.
+  const newLayers = layers.filter(file => state.uploaded[file.path] !== file.version)
   const newGenerated = generated.filter(file => state.uploaded[file.path] !== revision)
   const total = newLayers.length + newGenerated.length
   let finished = 0
@@ -102,12 +120,12 @@ export async function uploadSong(song, folder, onProgress) {
     delete state.uploaded[path]
     await store.saveSyncState(state)
   }
-  for (const { path, layer } of newLayers) {
+  for (const { path, loop, layer, version } of newLayers) {
     const blob = await store.getAudio(layer.id)
     if (!blob) throw new Error(`Audio missing for ${path.split('/').pop()}`)
     onProgress(finished, total)
-    await api.uploadFile(path, blob)
-    state.uploaded[path] = layer.id
+    await api.uploadFile(path, await layerFile(song, loop, layer, blob))
+    state.uploaded[path] = version
     await store.saveSyncState(state)
     finished++
   }

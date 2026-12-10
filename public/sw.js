@@ -1,4 +1,4 @@
-const VERSION = 'pdrive-v52'
+const VERSION = 'pdrive-v57'
 const CACHE_NAME = `pdrive-${VERSION}`
 
 // App shell precached on install so the first offline load works.
@@ -42,6 +42,7 @@ const APP_SHELL = [
   '/js/looper/looperPage.js',
   '/js/looper/looperStore.js',
   '/js/looper/looperUpload.js',
+  '/js/looper/timingCheck.js',
   '/icons/android-chrome-192x192.png',
   '/icons/android-chrome-512x512.png',
   '/icons/apple-touch-icon.png',
