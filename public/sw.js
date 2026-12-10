@@ -1,4 +1,4 @@
-const VERSION = 'pdrive-v48'
+const VERSION = 'pdrive-v49'
 const CACHE_NAME = `pdrive-${VERSION}`
 
 // App shell precached on install so the first offline load works.
@@ -16,6 +16,7 @@ const APP_SHELL = [
   '/js/app.js',
   '/js/db.js',
   '/js/fileStore.js',
+  '/js/lazyLoad.js',
   '/js/treeView.js',
   '/js/pinchZoom.js',
   '/js/fullscreen.js',
@@ -28,6 +29,13 @@ const APP_SHELL = [
   '/js/editors/pdfViewer.js',
   '/js/editors/pdfEditor.js',
   '/js/editors/docxViewer.js',
+  '/js/editors/audioViewer.js',
+  '/js/looper/audioUtils.js',
+  '/js/looper/captureWorklet.js',
+  '/js/looper/looperEngine.js',
+  '/js/looper/looperPage.js',
+  '/js/looper/looperStore.js',
+  '/js/looper/looperUpload.js',
   '/icons/android-chrome-192x192.png',
   '/icons/android-chrome-512x512.png',
   '/icons/apple-touch-icon.png',

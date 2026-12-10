@@ -1715,3 +1715,499 @@ body {
   z-index: 9999 !important;
   background-color: var(--bg-dark);
 }
+
+/* Audio file viewer */
+.audio-viewer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  height: 100%;
+  padding: 24px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.audio-viewer audio {
+  width: min(100%, 480px);
+}
+
+/* Looper */
+.looper {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 12px;
+  overflow-y: auto;
+  touch-action: manipulation;
+}
+
+.looper > * {
+  flex-shrink: 0;
+}
+
+.looper .btn {
+  min-height: 44px;
+  font-size: 14px;
+}
+
+.looper .btn:disabled,
+.looper-tab:disabled,
+.looper-main-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.looper .form-input {
+  min-height: 44px;
+  padding: 8px 10px;
+  color: var(--text-main);
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  font-size: 16px;
+  min-width: 0;
+}
+
+.looper-title {
+  color: var(--primary);
+  font-size: 20px;
+  text-align: center;
+}
+
+.looper-muted {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.looper-empty {
+  padding: 32px 12px;
+  text-align: center;
+}
+
+.looper-new-song {
+  display: flex;
+  gap: 8px;
+}
+
+.looper-new-song .form-input {
+  flex: 1;
+}
+
+.looper-song-list,
+.looper-song-loops {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.looper-song-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.looper-song-open {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px;
+  color: var(--text-main);
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.looper-song-name {
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.looper-status {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.looper-status-new,
+.looper-status-changed {
+  color: var(--warning);
+}
+
+.looper-status-uploaded {
+  color: var(--success);
+}
+
+.looper-icon-btn {
+  min-width: 44px;
+  padding: 0;
+  font-size: 18px;
+}
+
+.looper-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.looper-song-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.looper-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.looper-tempo,
+.looper-meter,
+.looper-tempo-value,
+.looper-nudge,
+.looper-repeats {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.looper-tempo-value .form-input {
+  width: 72px;
+  text-align: center;
+}
+
+.looper-meter .form-input {
+  width: 62px;
+}
+
+.looper-lock-note,
+.looper-hint,
+.looper-total {
+  text-align: center;
+}
+
+.looper-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.looper-tab {
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 0 14px;
+  color: var(--text-main);
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.looper-tab.active {
+  color: #11111b;
+  background-color: var(--primary);
+  border-color: var(--primary);
+}
+
+.looper-tab-next {
+  margin-left: auto;
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.looper-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+
+.looper-readout {
+  min-height: 44px;
+  font-size: 24px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.looper-readout-count {
+  font-size: 40px;
+  line-height: 44px;
+  color: var(--warning);
+}
+
+.looper-readout-rec {
+  color: var(--danger);
+}
+
+.looper-beats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.looper-dot {
+  width: 14px;
+  height: 14px;
+  background-color: var(--bg-active);
+  border-radius: 50%;
+}
+
+.looper-dot-first {
+  outline: 2px solid var(--text-muted);
+  outline-offset: 1px;
+}
+
+.looper-dot.active {
+  background-color: var(--primary);
+}
+
+.looper-wave {
+  display: block;
+  width: 100%;
+  height: 72px;
+  background-color: var(--bg-dark);
+  border-radius: 6px;
+}
+
+.looper-transport {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.looper-main-btn {
+  width: 128px;
+  height: 128px;
+  padding: 8px;
+  color: #11111b;
+  background-color: var(--primary);
+  border: none;
+  border-radius: 50%;
+  font-size: 18px;
+  font-weight: 700;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.looper-main-btn[data-state="counting"] {
+  background-color: var(--warning);
+}
+
+.looper-main-btn[data-state="recording"] {
+  background-color: var(--danger);
+}
+
+.looper-play-btn {
+  min-width: 160px;
+}
+
+.looper-layers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.looper-layer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 4px 4px 12px;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.looper-timing summary {
+  min-height: 44px;
+  line-height: 44px;
+  cursor: pointer;
+}
+
+.looper-timing p {
+  margin-bottom: 8px;
+}
+
+.looper-nudge span {
+  flex: 1;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.looper-song-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.looper-song-play {
+  flex: 1;
+}
+
+.looper-song-loop {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px;
+  overflow: hidden;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.looper-song-loop.active {
+  border-color: var(--primary);
+}
+
+.looper-song-loop-name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 2px 6px;
+  color: var(--text-main);
+  background: none;
+  border: none;
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.looper-repeat-count {
+  min-width: 36px;
+  font-size: 16px;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.looper-loop-progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+}
+
+.looper-loop-progress span {
+  display: block;
+  width: 0;
+  height: 100%;
+  background-color: var(--primary);
+}
+
+.looper-upload {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+
+.looper-upload h3 {
+  font-size: 15px;
+}
+
+.looper-destination {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.looper-upload-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.looper-upload-actions .btn {
+  flex: 1;
+}
+
+.looper-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.looper-picker-path {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.looper-folder-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.looper-folder-list .looper-muted {
+  padding: 12px;
+}
+
+.looper-folder {
+  min-height: 44px;
+  padding: 8px 12px;
+  color: var(--text-main);
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 14px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.looper-folder:last-child {
+  border-bottom: none;
+}
+
+@media (hover: hover) {
+  .looper-song-open:hover,
+  .looper-tab:not(.active):not(:disabled):hover,
+  .looper-folder:hover {
+    background-color: var(--bg-hover);
+  }
+
+  .looper-main-btn:hover:not(:disabled) {
+    filter: brightness(1.1);
+  }
+}

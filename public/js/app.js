@@ -5,6 +5,7 @@ import { MarkdownEditor } from './editors/markdownEditor.js'
 import { CSVEditor } from './editors/csvEditor.js'
 import { PDFViewer } from './editors/pdfViewer.js'
 import { DocxViewer } from './editors/docxViewer.js'
+import { AudioViewer, AUDIO_EXTENSIONS } from './editors/audioViewer.js'
 
 import * as api from './api.js'
 import * as db from './db.js'
@@ -30,6 +31,7 @@ class PDriveApp {
     this.initDeepLinks()
     this.loadFavorites()
     this.renderHomeView()
+    if (this.isLooperRoute()) this.openLooper()
     this.initAuth()
   }
 
@@ -89,6 +91,12 @@ class PDriveApp {
 
     document.getElementById('brandHomeBtn').addEventListener('click', () => {
       this.showHome()
+    })
+
+    document.getElementById('openLooperBtn').addEventListener('click', () => this.openLooper())
+    document.getElementById('loginLooperBtn').addEventListener('click', () => {
+      this.loginModal.classList.add('hidden')
+      this.openLooper()
     })
 
     document.getElementById('lockAppBtn').addEventListener('click', () => {
@@ -189,6 +197,7 @@ class PDriveApp {
   initDeepLinks() {
     this.pendingOpenPath = this.routeFromURL()?.path || null
     window.addEventListener('hashchange', () => {
+      if (this.isLooperRoute()) return this.openLooper()
       const route = this.parseRoute()
       if (route && route.path !== this.activeFilePath) {
         this.openFile(route.path)
@@ -386,6 +395,7 @@ class PDriveApp {
       case 'png': case 'jpg': case 'jpeg': case 'gif': case 'svg': case 'webp': return '🖼️'
       case 'pdf': return '📕'
       case 'docx': return '📘'
+      case 'wav': case 'mp3': case 'flac': case 'ogg': case 'm4a': return '🎵'
       case 'js': case 'json': case 'html': case 'css': case 'py': return '⚡'
       default: return '📄'
     }
@@ -402,6 +412,7 @@ class PDriveApp {
   }
 
   renderHomeView() {
+    if (this.looperOpen) return
     this.ensureHomeView()
     if (!this.homeView) return
     const favs = [...this.favorites].sort((a, b) =>
@@ -448,6 +459,7 @@ class PDriveApp {
 
   // Reset the workspace to the "no active file" state and show favorites.
   showHome() {
+    this.closeLooper()
     this.activeFilePath = null
     this.fileDeleteBtn.disabled = true
     this.fileOfflineBtn.disabled = true
@@ -599,6 +611,7 @@ class PDriveApp {
   finishOfflineStartup(hasOfflineFiles) {
     this.isOnline = false
     this.updateStatusIndicator()
+    if (this.looperOpen) return
     if (hasOfflineFiles) {
       this.maybeOpenDeepLink()
       if (!this.activeFilePath) this.renderHomeView()
@@ -737,6 +750,8 @@ class PDriveApp {
   }
 
   showLogin() {
+    // Logging in needs the server, but recording doesn't.
+    document.getElementById('loginLooperBtn').classList.toggle('hidden', this.isOnline)
     const saved = this.getSavedPassword()
     const pwForm = document.getElementById('loginPasswordForm')
     const pinUnlock = document.getElementById('loginPinUnlock')
@@ -886,8 +901,79 @@ class PDriveApp {
     return files
   }
 
+  // ----- Looper ------------------------------------------------------
+  isLooperRoute() {
+    return window.location.hash === '#/looper'
+  }
+
+  async openLooper() {
+    if (this.looperOpen) return
+    this.looperOpen = true
+    if (this.activeEditor && typeof this.activeEditor.destroy === 'function') {
+      try { this.activeEditor.destroy() } catch { /* ignore */ }
+    }
+    this.activeEditor = null
+    this.activeFilePath = null
+    this.fileDeleteBtn.disabled = true
+    this.fileOfflineBtn.disabled = true
+    this.fileCopyLinkBtn.disabled = true
+    this.fileFavBtn.disabled = true
+    this.updateFavBtn()
+    this.sidebar.classList.remove('open')
+    this.breadcrumbPath.innerHTML = '<span class="crumb">Looper</span>'
+    document.getElementById('activeFileActions').classList.add('hidden')
+    history.replaceState(null, '', '#/looper')
+    const { LooperPage } = await import('./looper/looperPage.js')
+    if (!this.looperOpen) return
+    this.activeEditor = new LooperPage(this.editorContainer, {
+      toast: msg => this.showToast(msg),
+      confirm: (title, msg, okLabel) => this.showConfirmAsync(title, msg, okLabel, 'Cancel'),
+      connect: () => this.connectForLooper(),
+      onUploaded: () => this.checkConnectivityAndSync().catch(() => {}),
+    })
+  }
+
+  closeLooper() {
+    if (!this.looperOpen) return
+    this.looperOpen = false
+    document.getElementById('activeFileActions').classList.remove('hidden')
+    if (this.activeEditor && typeof this.activeEditor.destroy === 'function') {
+      try { this.activeEditor.destroy() } catch { /* ignore */ }
+    }
+    this.activeEditor = null
+    if (this.isLooperRoute()) this.clearRoute()
+  }
+
+  // The looper works without ever logging in, so reaching the server for an
+  // upload may be the first time this session needs a token.
+  async connectForLooper() {
+    this.isOnline = await api.checkConnectivity()
+    this.updateStatusIndicator()
+    if (!this.isOnline) return 'offline'
+    api.loadToken()
+    if (api.getToken()) {
+      try {
+        await api.listFiles('/')
+        return 'ok'
+      } catch {
+        // apiPost clears the token on a 401. If it's still set, the server went away.
+        if (api.getToken()) return 'offline'
+      }
+    }
+    const saved = this.getSavedPassword()
+    if (saved && !saved.pin) {
+      try {
+        await api.login(saved.data)
+        return 'ok'
+      } catch { /* fall through to the login screen */ }
+    }
+    this.showLogin()
+    return 'login'
+  }
+
   // ----- Open / Edit Files ------------------------------------------
   async openFile(filePath) {
+    this.closeLooper()
     // Let the outgoing editor drop its document-level listeners/timers.
     if (this.activeEditor && typeof this.activeEditor.destroy === 'function') {
       try { this.activeEditor.destroy() } catch { /* ignore */ }
@@ -909,6 +995,15 @@ class PDriveApp {
     this.editorContainer.innerHTML = '<div class="welcome-screen"><h3>Loading file...</h3></div>'
 
     try {
+      if (AUDIO_EXTENSIONS.includes(filePath.split('.').pop().toLowerCase())) {
+        // Audio goes straight to the download route: it's usually over the
+        // read route's 12 MB limit, and <audio> can't use its base64 anyway.
+        const viewer = new AudioViewer(this.editorContainer)
+        this.activeEditor = viewer
+        await viewer.render(filePath)
+        return
+      }
+
       let fileData
       try {
         fileData = await fileStore.readFile(filePath)
