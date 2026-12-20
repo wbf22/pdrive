@@ -167,7 +167,7 @@ class PDriveApp {
 
     document.getElementById('treeNewFileBtn').addEventListener('click', () => this.showNewFileModal())
     document.getElementById('treeNewFolderBtn').addEventListener('click', () => this.showNewFolderModal())
-    document.getElementById('treeUploadBtn').addEventListener('click', () => document.getElementById('hiddenFileInput').click())
+    document.getElementById('treeUploadBtn').addEventListener('click', () => this.pickUploadFolder())
     document.getElementById('treeRefreshBtn').addEventListener('click', () => this.loadTree())
     document.getElementById('hiddenFileInput').addEventListener('change', e => this.handleFileUpload(e))
 
@@ -196,12 +196,10 @@ class PDriveApp {
       if (e.key === 'Escape') this.hideMenus()
     })
 
-    this.serverUrlInput.addEventListener('keydown', e => {
-      if (e.key === 'Enter') this.serverSubmit.click()
-    })
-    this.loginInput.addEventListener('keydown', e => {
-      if (e.key === 'Enter') this.loginSubmit.click()
-    })
+    // Enter triggers the primary button of whichever modal is open, so the
+    // little dialogs (rename, new file/folder, delete, connect, …) are
+    // keyboard-friendly.
+    document.addEventListener('keydown', e => this._handleModalEnter(e))
 
     this.treeView = new TreeView(this.treeContainer, {
       onSelectFile: filePath => this.openFile(filePath),
@@ -892,9 +890,6 @@ class PDriveApp {
           this.clearSavedPassword()
           this.showLogin()
         }
-        document.getElementById('loginPinUnlockInput').onkeydown = e => {
-          if (e.key === 'Enter') this.loginSubmit.click()
-        }
       } else {
         // No PIN — auto-fill, let user edit and re-submit
         pwForm.classList.remove('hidden')
@@ -1256,6 +1251,28 @@ class PDriveApp {
     for (const menu of [this.contextMenu, this.newMenu, this.fileMenu]) menu.classList.add('hidden')
   }
 
+  // ----- Modal keyboard handling -------------------------------------
+  // The topmost open modal (`.modal-overlay` without `.hidden`).
+  _openModal() {
+    const open = document.querySelectorAll('.modal-overlay:not(.hidden)')
+    return open.length ? open[open.length - 1] : null
+  }
+
+  // Map Enter to the modal's primary button. Textareas keep their newlines, and
+  // buttons/selects are left to the browser's own Enter behaviour.
+  _handleModalEnter(e) {
+    if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return
+    if (e.defaultPrevented) return
+    const tag = e.target && e.target.tagName
+    if (tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'SELECT') return
+    const modal = this._openModal()
+    if (!modal) return
+    const primary = modal.querySelector('.modal-footer .btn-primary, .modal-footer .btn-danger')
+    if (!primary || primary.disabled || primary.classList.contains('hidden')) return
+    e.preventDefault()
+    primary.click()
+  }
+
   // ----- Move --------------------------------------------------------
   showMoveModal(node) {
     if (!this.isOnline) {
@@ -1330,6 +1347,15 @@ class PDriveApp {
       } else {
         this.openFile(node.path)
       }
+    } else if (action === 'newfile' || action === 'newfolder' || action === 'upload') {
+      // Create inside the right-clicked folder, or its parent when a file was
+      // the target.
+      const folder = isDir ? node.path : parentFolder(node.path)
+      if (action === 'newfile') this.showNewFileModal(folder)
+      else if (action === 'newfolder') this.showNewFolderModal(folder)
+      else this.pickUploadFolder(folder)
+    } else if (action === 'looper') {
+      this.openLooper()
     } else if (action === 'rename') {
       this.showPrompt('Rename', node.name, async newName => {
         if (!newName || newName === node.name) return
@@ -1481,10 +1507,10 @@ class PDriveApp {
   }
 
   // ----- File Operation Modals --------------------------------------
-  // New things start in the open folder. The path stays editable.
-  newItemPrefix() {
-    if (this.currentFolder === '/') return ''
-    return this.escapeHTML(this.currentFolder.slice(1) + '/').replace(/"/g, '&quot;')
+  // New things start in the open folder (or a given folder). The path stays editable.
+  newItemPrefix(folder = this.currentFolder) {
+    if (folder === '/') return ''
+    return this.escapeHTML(folder.slice(1) + '/').replace(/"/g, '&quot;')
   }
 
   focusAtEnd(input) {
@@ -1493,12 +1519,12 @@ class PDriveApp {
     input.setSelectionRange(input.value.length, input.value.length)
   }
 
-  showNewFileModal() {
+  showNewFileModal(baseFolder = this.currentFolder) {
     this.actionTitle.textContent = 'New file'
     this.actionBody.innerHTML = `
       <div class="input-group">
         <label for="newFileInput">Name</label>
-        <input type="text" id="newFileInput" value="${this.newItemPrefix()}" placeholder="ideas.md" autocapitalize="off" />
+        <input type="text" id="newFileInput" value="${this.newItemPrefix(baseFolder)}" placeholder="ideas.md" autocapitalize="off" />
       </div>
       <div class="input-group">
         <label for="newFileTypeSelect">Type</label>
@@ -1578,12 +1604,12 @@ class PDriveApp {
     setTimeout(() => this.focusAtEnd(fileInput), 100)
   }
 
-  showNewFolderModal() {
+  showNewFolderModal(baseFolder = this.currentFolder) {
     this.actionTitle.textContent = 'New folder'
     this.actionBody.innerHTML = `
       <div class="input-group">
         <label for="newFolderInput">Name</label>
-        <input type="text" id="newFolderInput" value="${this.newItemPrefix()}" placeholder="Projects" />
+        <input type="text" id="newFolderInput" value="${this.newItemPrefix(baseFolder)}" placeholder="Projects" />
       </div>`
     this.actionFooter.innerHTML = `<button class="btn btn-primary" id="confirmNewFolderBtn">Create folder</button>`
     this.actionModal.classList.remove('hidden')
@@ -1601,10 +1627,18 @@ class PDriveApp {
     setTimeout(() => this.focusAtEnd(document.getElementById('newFolderInput')), 100)
   }
 
+  // Remember which folder a picked file should land in, then open the picker.
+  pickUploadFolder(folder = this.currentFolder) {
+    this._uploadFolder = folder
+    document.getElementById('hiddenFileInput').click()
+  }
+
   async handleFileUpload(event) {
     const file = event.target.files[0]
+    const folder = this._uploadFolder || this.currentFolder
+    this._uploadFolder = null
     if (!file) return
-    const targetPath = joinPath(this.currentFolder, file.name)
+    const targetPath = joinPath(folder, file.name)
     try {
       this.showToast(`Uploading ${file.name}...`)
       await api.uploadFile(targetPath, file, pct => {
@@ -1678,7 +1712,6 @@ class PDriveApp {
     document.getElementById('promptCancel').onclick = () => {
       document.getElementById('promptModal').classList.add('hidden')
     }
-    input.onkeydown = e => { if (e.key === 'Enter') finish() }
   }
 
   showConfirm(title, msg, callback) {

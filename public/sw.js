@@ -1,4 +1,4 @@
-const VERSION = 'pdrive-v64'
+const VERSION = 'pdrive-v67'
 const CACHE_NAME = `pdrive-${VERSION}`
 
 // App shell precached on install so the first offline load works.
@@ -129,20 +129,20 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // Static assets: stale-while-revalidate.
-  // Serve from cache instantly, refresh it from the network in the background.
+  // Static assets: network-first while online, cache fallback when offline.
+  // Serving the cached script ahead of the network would let a freshly fetched
+  // index.html pair with a stale app.js — new controls appear but do nothing,
+  // because the handler that would run them isn't in the loaded build. So the
+  // HTML and the scripts it references must always come from the same build.
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const network = fetch(request)
-        .then((response) => {
-          if (response && response.status === 200 && response.type === 'basic') {
-            const copy = response.clone()
-            caches.open(CACHE_NAME).then(cache => cache.put(request, toCacheable(copy)))
-          }
-          return response
-        })
-        .catch(() => cached)
-      return cached || network
-    })
+    fetch(request)
+      .then((response) => {
+        if (response && response.status === 200 && response.type === 'basic') {
+          const copy = response.clone()
+          caches.open(CACHE_NAME).then(cache => cache.put(request, toCacheable(copy)))
+        }
+        return response
+      })
+      .catch(() => caches.match(request).then(cached => cached || Response.error()))
   )
 })
