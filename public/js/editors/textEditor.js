@@ -53,9 +53,7 @@ export class TextEditor {
       }
     });
 
-    this.container.querySelector('#textSaveBtn').addEventListener('click', () => {
-      if (this.onSave) this.onSave(this.textarea.value);
-    });
+    this.container.querySelector('#textSaveBtn').addEventListener('click', () => this.save());
 
     initWrapToggle({
       wrapper: this.container.querySelector('.text-editor-wrapper'),
@@ -73,6 +71,11 @@ export class TextEditor {
     new ResizeObserver(() => {
       if (this.wrap) this.updateLineNumbers();
     }).observe(this.textarea);
+  }
+
+  /** Save handled by the host app (also bound to Ctrl+S). */
+  save() {
+    if (this.onSave) this.onSave(this.textarea.value);
   }
 
   updateLineNumbers() {

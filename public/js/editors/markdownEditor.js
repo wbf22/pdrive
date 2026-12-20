@@ -87,12 +87,6 @@ export class MarkdownEditor {
     this.textarea.addEventListener('keydown', (e) => {
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
-      if ((e.key === 's' || e.key === 'S')) {
-        e.preventDefault();
-        this._flushWriteback();
-        if (this.onSave) this.onSave(this.textarea.value);
-        return;
-      }
       if ((e.key === 'z' || e.key === 'Z') && !e.shiftKey) {
         e.preventDefault();
         this.undo();
@@ -102,10 +96,7 @@ export class MarkdownEditor {
       }
     });
 
-    this.container.querySelector('#mdSaveBtn').addEventListener('click', () => {
-      this._flushWriteback();
-      if (this.onSave) this.onSave(this.textarea.value);
-    });
+    this.container.querySelector('#mdSaveBtn').addEventListener('click', () => this.save());
 
     // Toolbar formatting action helper
     const insertFormatting = (prefix, suffix = '') => {
@@ -412,6 +403,12 @@ export class MarkdownEditor {
       this._writebackTimer = null;
     }
     this._writebackEquations();
+  }
+
+  /** Save handled by the host app (also bound to Ctrl+S). */
+  save() {
+    this._flushWriteback();
+    if (this.onSave) this.onSave(this.textarea.value);
   }
 
   /** Fold computed values into the source, keeping the equation lines. */

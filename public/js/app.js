@@ -988,6 +988,8 @@ class PDriveApp {
         })),
       }
       this.treeView.offline = false
+      // Remember where the tree was scrolled before we replace its contents.
+      const scrollTop = this.treeView.container.scrollTop
       this.treeView.setTreeData(rootNode)
       this.filesReady = true
       this.renderHomeView()
@@ -997,6 +999,9 @@ class PDriveApp {
         if (this.treeView.getNodeByPath(this.treeView.treeData, path)) await this.treeView.fetchChildren(path)
       }
       if (open.length) this.treeView.render()
+      // The first render above happened while open folders were still empty, so
+      // a saved offset could be clamped short. Restore it now the tree is whole.
+      this.treeView.container.scrollTop = scrollTop
     } catch (err) {
       this.showToast('Error loading tree: ' + err.message)
     }

@@ -305,6 +305,10 @@ export class TreeView {
   }
 
   render() {
+    // Re-rendering swaps the innerHTML, which would otherwise snap the tree
+    // back to the top. Keep the scroll position across refreshes (delete,
+    // new folder, expand, etc.).
+    const scrollTop = this.container.scrollTop
     const children = this.treeData.children || []
     this.container.innerHTML = `<ul class="tree-root">${children.map(c => this._renderNode(c)).join('')}</ul>`
 
@@ -355,6 +359,8 @@ export class TreeView {
         }
       })
     })
+
+    this.container.scrollTop = scrollTop
   }
 
   _renderNode(node) {

@@ -1,4 +1,4 @@
-const VERSION = 'pdrive-v57'
+const VERSION = 'pdrive-v64'
 const CACHE_NAME = `pdrive-${VERSION}`
 
 // App shell precached on install so the first offline load works.
@@ -60,11 +60,21 @@ self.addEventListener('install', (event) => {
 })
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
-      .then(() => self.clients.claim())
-  )
+  event.waitUntil((async () => {
+    const keys = await caches.keys()
+    // A leftover cache from an older build means this is an update rather than
+    // a first install.
+    const isUpdate = keys.some(k => k !== CACHE_NAME)
+    await Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))
+    await self.clients.claim()
+    if (!isUpdate) return
+    // An open page is still running the code it loaded a moment ago. Reload it
+    // so it picks up the freshly cached build instead of the stale one.
+    const clients = await self.clients.matchAll({ type: 'window' })
+    for (const client of clients) {
+      client.navigate(client.url).catch(() => {})
+    }
+  })())
 })
 
 const isSameOrigin = (url) => url.startsWith(self.location.origin)

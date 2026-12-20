@@ -1583,6 +1583,11 @@ button:disabled {
   text-align: center;
   color: var(--muted);
   border-left: 1px solid var(--line);
+  /* The row-number gutter always floats to the left, mirroring the sticky
+     column-letter header. */
+  position: sticky;
+  left: 0;
+  z-index: 3;
 }
 
 .csv-cell {
@@ -1685,6 +1690,23 @@ button:disabled {
 
 .csv-table thead th.floated-col {
   z-index: 5;
+}
+
+/* The corner (row-header in the sticky header row) sits above both pinned axes,
+   and a floated row's number must outrank the other row numbers. */
+.csv-table thead th.row-header {
+  z-index: 6;
+}
+
+.csv-table tr.floated-row > th.row-header {
+  z-index: 4;
+}
+
+/* The column letter / row number covering the selected cell(s). */
+.csv-table .col-header.active,
+.csv-table .row-header.active {
+  background-color: color-mix(in srgb, var(--kind-text) 32%, var(--raised));
+  color: var(--text);
 }
 
 /* CSV chart dialogs — floating (non-modal) so the sheet stays usable while

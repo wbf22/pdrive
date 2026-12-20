@@ -239,9 +239,6 @@ export class ImageEditor {
         e.preventDefault();
         this.pasteSelection();
       }
-    } else if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-      e.preventDefault();
-      this.save();
     } else if (e.key === 'Escape') {
       if (this.pasteLayer) {
         this.discardPaste();

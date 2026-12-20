@@ -12,6 +12,75 @@ import {
 
 const MAX_HISTORY = 120;
 
+// Equation syntax, ported from the terminal editor (micro_spreadsheet.py) so
+// both spreadsheets read formulas the same way. Formulas don't need a leading
+// "=" — anything that parses as operators, cell names, numbers, functions and
+// constants is treated as one.
+const CSV_OPERATORS = new Set(['+', '-', '/', '*', '(', ')', ':']);
+const CSV_FUNCTIONS = new Set(['sum', 'avg', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh', 'log', 'ln', 'sqrt']);
+const CSV_CONSTANTS = new Set(['pi', 'e']);
+const CSV_MATH = {
+  sin: Math.sin, cos: Math.cos, tan: Math.tan,
+  asin: Math.asin, acos: Math.acos, atan: Math.atan,
+  sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh,
+  log: Math.log10, ln: Math.log, sqrt: Math.sqrt,
+  pi: Math.PI, e: Math.E,
+};
+// A cell name, optionally with $ locks on the column and/or the row (e.g. $d4,
+// d$4, $d$4). A locked part stays put when a formula is copied.
+const CELL_NAME_RE = /^\$?[A-Za-z]+\$?[0-9]+$/;
+const NUMBER_TOKEN_RE = /^\d*\.?\d+$/;
+
+function tokenizeEquation(equation) {
+  const tokens = [];
+  let current = '';
+  for (const ch of String(equation)) {
+    if (ch === ' ') {
+      if (current) { tokens.push(current); current = ''; }
+    } else if (CSV_OPERATORS.has(ch)) {
+      if (current) { tokens.push(current); current = ''; }
+      tokens.push(ch);
+    } else {
+      current += ch;
+    }
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+function isNumberToken(token) {
+  return NUMBER_TOKEN_RE.test(token);
+}
+
+function isPlainNumber(str) {
+  const trimmed = String(str).trim();
+  if (trimmed === '') return false;
+  return !Number.isNaN(Number(trimmed));
+}
+
+function isCellNameToken(token) {
+  return CELL_NAME_RE.test(token);
+}
+
+// True when the text should be evaluated rather than shown as-is.
+function isEquationText(str) {
+  const text = String(str);
+  if (text === '') return false;
+  if (isPlainNumber(text)) return false;
+  const tokens = tokenizeEquation(text);
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (CSV_OPERATORS.has(token)) continue;
+    if (isCellNameToken(token)) continue;
+    if (isNumberToken(token)) continue;
+    const next = tokens[i + 1];
+    const isFunction = CSV_FUNCTIONS.has(token) && next === '(';
+    const isConstant = CSV_CONSTANTS.has(token);
+    if (!isFunction && !isConstant) return false;
+  }
+  return true;
+}
+
 export class CSVEditor {
   /**
    * @param {HTMLElement} container
@@ -46,6 +115,9 @@ export class CSVEditor {
     this._historyIndex = -1;
     this._lastCommit = null; // { key, time } — used to coalesce rapid edits
     this._clipboardStyles = null; // styles carried with the last in-app copy
+    this._clipboardFormulas = null; // raw formulas carried with the last in-app copy
+    this._clipboardOrigin = null; // top-left source of the last in-app copy
+    this._clipboardText = null; // exact text written by the last in-app copy
     this._chartDialog = null;
     this._rangeCapture = null;
     this._chartRefreshTimer = null;
@@ -214,9 +286,9 @@ export class CSVEditor {
     return name;
   }
 
-  // Convert cell name (e.g. "B4") to { r: 3, c: 1 } (0-based)
+  // Convert cell name (e.g. "B4", "$B4", "B$4", "$B$4") to { r: 3, c: 1 } (0-based)
   cellNameToCoord(name) {
-    const match = name.trim().toUpperCase().match(/^([A-Z]+)([0-9]+)$/);
+    const match = name.trim().toUpperCase().replace(/\$/g, '').match(/^([A-Z]+)([0-9]+)$/);
     if (!match) return null;
     const colStr = match[1];
     const rowStr = match[2];
@@ -226,6 +298,24 @@ export class CSVEditor {
       col = col * 26 + (colStr.charCodeAt(i) - 64);
     }
     return { r: parseInt(rowStr) - 1, c: col - 1 };
+  }
+
+  // Rewrite the cell references in a formula so they point at the equivalent
+  // spot after a copy. Columns/rows written with a $ keep their original
+  // position. Mirrors modify_equation() in micro_spreadsheet.py.
+  translateFormula(expr, sourceR, sourceC, targetR, targetC) {
+    return tokenizeEquation(expr).map((token) => {
+      if (!isCellNameToken(token)) return token;
+      const match = token.match(/^(\$?)([A-Za-z]+)(\$?)([0-9]+)$/);
+      if (!match) return token;
+      const [, colLock, , rowLock] = match;
+      const coord = this.cellNameToCoord(token);
+      if (!coord) return token;
+      const newC = colLock ? coord.c : coord.c + (targetC - sourceC);
+      const newR = rowLock ? coord.r : coord.r + (targetR - sourceR);
+      if (newC < 0 || newR < 0) return '#REF!';
+      return `${colLock}${this.colToName(newC).toLowerCase()}${rowLock}${newR + 1}`;
+    }).join('');
   }
 
   // Get raw value or formula for cell
@@ -240,36 +330,92 @@ export class CSVEditor {
   // Evaluate formula or computed value for cell
   getDisplayValue(r, c, visited = new Set()) {
     const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
-    if (visited.has(cellRef)) return '#CIRCULAR!';
+    const val = this.grid[r] && this.grid[r][c] !== undefined ? this.grid[r][c] : '';
 
     let expr = this.formulas[cellRef];
-    let val = this.grid[r] && this.grid[r][c] !== undefined ? this.grid[r][c] : '';
-
     if (!expr && typeof val === 'string' && val.startsWith('=')) {
       expr = val.substring(1);
     }
-
     if (!expr) return val;
 
+    if (visited.has(cellRef)) return '#CIRCULAR!';
     visited.add(cellRef);
 
-    try {
-      // Substitute cell references in expression with evaluated numeric values
-      const evalExpr = expr.replace(/[a-zA-Z]+[0-9]+/g, (match) => {
-        const coord = this.cellNameToCoord(match);
-        if (!coord) return '0';
-        const numVal = parseFloat(this.getDisplayValue(coord.r, coord.c, new Set(visited)));
-        return isNaN(numVal) ? '0' : numVal;
-      });
+    const result = this.evaluateExpression(expr, visited);
+    return result === null ? '#ERR!' : String(result);
+  }
 
-      // Basic safe Math evaluation
-      if (/^[0-9+\-*/().\s]+$/.test(evalExpr)) {
-        const result = Function(`"use strict"; return (${evalExpr})`)();
-        return String(result);
+  /** Numeric value of a referenced cell, or null when it can't be a number. */
+  _referenceNumericValue(r, c, visited) {
+    const disp = this.getDisplayValue(r, c, new Set(visited));
+    if (disp === '#ERR!' || disp === '#CIRCULAR!') return null;
+    if (disp === '' || disp === null || disp === undefined) return 0;
+    const num = Number(disp);
+    return Number.isNaN(num) ? null : num;
+  }
+
+  // Substitute cell references (and sum/avg ranges) with numbers, then evaluate
+  // with the whitelisted math functions. Returns null when the formula is
+  // invalid or depends on a non-numeric cell.
+  evaluateExpression(expr, visited) {
+    const tokens = tokenizeEquation(expr);
+    const out = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (CSV_OPERATORS.has(token)) {
+        out.push(token);
+        continue;
       }
-      return '#ERR!';
-    } catch (e) {
-      return '#ERR!';
+      if (token === 'sum' || token === 'avg') {
+        const [, open, start, sep, end, close] = tokens.slice(i, i + 6);
+        if (open !== '(' || sep !== ':' || close !== ')' || !isCellNameToken(start) || !isCellNameToken(end)) {
+          return null;
+        }
+        const a = this.cellNameToCoord(start);
+        const b = this.cellNameToCoord(end);
+        if (!a || !b) return null;
+        const r1 = Math.min(a.r, b.r);
+        const r2 = Math.max(a.r, b.r);
+        const c1 = Math.min(a.c, b.c);
+        const c2 = Math.max(a.c, b.c);
+        const values = [];
+        for (let rr = r1; rr <= r2; rr++) {
+          for (let cc = c1; cc <= c2; cc++) {
+            const v = this._referenceNumericValue(rr, cc, visited);
+            if (v === null) return null;
+            values.push(v);
+          }
+        }
+        out.push(`(${values.join('+')})`);
+        if (token === 'avg') out.push(`/${values.length || 1}`);
+        i += 5;
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(CSV_MATH, token)) {
+        out.push(token);
+        continue;
+      }
+      if (isNumberToken(token)) {
+        out.push(token);
+        continue;
+      }
+      if (isCellNameToken(token)) {
+        const coord = this.cellNameToCoord(token);
+        const v = coord ? this._referenceNumericValue(coord.r, coord.c, visited) : null;
+        if (v === null) return null;
+        out.push(String(v));
+        continue;
+      }
+      return null;
+    }
+
+    try {
+      const names = Object.keys(CSV_MATH);
+      const fn = Function(...names, `"use strict"; return (${out.join('')});`);
+      const result = fn(...names.map(n => CSV_MATH[n]));
+      return typeof result === 'number' && Number.isFinite(result) ? result : null;
+    } catch {
+      return null;
     }
   }
 
@@ -283,7 +429,7 @@ export class CSVEditor {
           <div class="csv-cell-ref" id="csvCellRef">A1</div>
           <div class="csv-formula-bar">
             <span>fx</span>
-            <input type="text" id="csvFormulaInput" placeholder="Text or formula, like =B4*1" />
+            <input type="text" id="csvFormulaInput" placeholder="Text or formula, like B4*1" />
           </div>
           <div class="tool-end"><button class="btn btn-primary btn-sm" id="csvSaveBtn">Save</button></div>
         </div>
@@ -462,6 +608,9 @@ export class CSVEditor {
     this._keydownHandler = (e) => this._handleKeydown(e);
     document.removeEventListener('keydown', this._keydownHandler);
     document.addEventListener('keydown', this._keydownHandler);
+    this._pasteHandler = (e) => this._handlePaste(e);
+    document.removeEventListener('paste', this._pasteHandler);
+    document.addEventListener('paste', this._pasteHandler);
   }
 
   // ----- Undo / redo --------------------------------------------------
@@ -598,6 +747,21 @@ export class CSVEditor {
         const c = parseInt(cell.getAttribute('data-c'));
         cell.classList.toggle('range-selected', this._isInSelection(r, c));
         cell.classList.toggle('selected', !!this.selectedCell && this.selectedCell.r === r && this.selectedCell.c === c);
+      });
+    }
+    // Highlight the column letters and row numbers covering the selection, the
+    // way a spreadsheet does.
+    const rect = this.selectedCell ? this._getSelectionRect() : null;
+    if (this.tableHeader) {
+      this.tableHeader.querySelectorAll('.col-header').forEach(th => {
+        const c = parseInt(th.getAttribute('data-c'));
+        th.classList.toggle('active', !!rect && c >= rect.c1 && c <= rect.c2);
+      });
+    }
+    if (this.tableBody) {
+      this.tableBody.querySelectorAll('.row-header').forEach(th => {
+        const r = parseInt(th.getAttribute('data-r'));
+        th.classList.toggle('active', !!rect && r >= rect.r1 && r <= rect.r2);
       });
     }
     this._positionHandles();
@@ -738,6 +902,8 @@ export class CSVEditor {
       this.updateCellValue(r, c, val);
       const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
       tdCell.textContent = this.getDisplayValue(r, c);
+      // Repaint the rest of the sheet so formulas depending on this cell update.
+      this._refreshDisplayedValues(tdCell);
       const styleObj = this.styles[cellRef];
       if (styleObj && styleObj.color) {
         tdCell.style.setProperty('--cell-color', `rgb(${styleObj.color})`);
@@ -872,9 +1038,15 @@ export class CSVEditor {
 
   updateCellValue(r, c, val) {
     const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
+    const text = val == null ? '' : String(val);
 
-    if (val.startsWith('=')) {
-      this.formulas[cellRef] = val.substring(1).trim();
+    // A leading "=" still works, but formulas are detected automatically too.
+    let expr = null;
+    if (text.startsWith('=')) expr = text.substring(1).trim();
+    else if (isEquationText(text)) expr = text.trim();
+
+    if (expr !== null) {
+      this.formulas[cellRef] = expr;
       this.grid[r][c] = '';
     } else {
       delete this.formulas[cellRef];
@@ -887,6 +1059,20 @@ export class CSVEditor {
     if (this.selectedCell) {
       this._applySelectionUI();
     }
+  }
+
+  // Repaint each cell's displayed value from the current data without rebuilding
+  // the table. Used after an in-cell edit so formulas that reference the edited
+  // cell pick up its new value. `exceptCell` is skipped so an open inline editor
+  // (or something already repainted) isn't clobbered.
+  _refreshDisplayedValues(exceptCell = null) {
+    if (!this.tableBody) return;
+    this.tableBody.querySelectorAll('.csv-cell').forEach(cell => {
+      if (cell === exceptCell) return;
+      const r = parseInt(cell.getAttribute('data-r'));
+      const c = parseInt(cell.getAttribute('data-c'));
+      cell.textContent = this.getDisplayValue(r, c);
+    });
   }
 
   addRow() {
@@ -974,23 +1160,36 @@ export class CSVEditor {
     const { r1, c1, r2, c2 } = this._getSelectionRect();
     const lines = [];
     const styleRows = [];
+    const formulaRows = [];
     for (let r = r1; r <= r2; r++) {
       const row = [];
       const styleRow = [];
+      const formulaRow = [];
       for (let c = c1; c <= c2; c++) {
         row.push(this.tsvEscape(this.getRawValue(r, c)));
         const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
         styleRow.push(this.styles[cellRef] ? { ...this.styles[cellRef] } : null);
+        formulaRow.push(cellRef in this.formulas ? this.formulas[cellRef] : null);
       }
       lines.push(row.join('\t'));
       styleRows.push(styleRow);
+      formulaRows.push(formulaRow);
     }
-    this._writeClipboard(lines.join('\n'));
+    const text = lines.join('\n');
+    this._writeClipboard(text);
     this._clipboardStyles = styleRows;
+    // Remember the formulas and where they came from so a paste can shift the
+    // cell references to match the new location.
+    this._clipboardFormulas = formulaRows;
+    this._clipboardOrigin = { r: r1, c: c1 };
+    this._clipboardText = text;
     const count = (r2 - r1 + 1) * (c2 - c1 + 1);
     this.onNotify?.(`Copied ${count} cell${count === 1 ? '' : 's'}`);
   }
 
+  // Paste from the cell action menu. Reading the clipboard this way can make
+  // the browser ask for clipboard permission, so keyboard paste goes through
+  // the native 'paste' event instead (see _handlePaste).
   async pasteSelection() {
     if (!this.selectedCell) return;
     let tsv = null;
@@ -1001,9 +1200,21 @@ export class CSVEditor {
       this.onNotify?.('Clipboard is empty or unavailable');
       return;
     }
+    this._pasteTSV(tsv);
+  }
+
+  /** Write tab/newline separated clipboard text into the grid. */
+  _pasteTSV(tsv) {
     const rows = tsv.split(/\r?\n/);
     const { r: ar, c: ac } = this.selectedCell;
     const styles = this._clipboardStyles;
+    const formulas = this._clipboardFormulas;
+    const origin = this._clipboardOrigin;
+    // An in-app copy carries the original formulas and their location, so cell
+    // references can be shifted to suit the paste target. Anything else is
+    // treated as fresh text.
+    const internal = !!formulas && !!origin &&
+      tsv.replace(/\r\n/g, '\n') === this._clipboardText;
     let written = 0;
     for (let dr = 0; dr < rows.length; dr++) {
       const values = this.parseTSVLine(rows[dr]);
@@ -1011,9 +1222,21 @@ export class CSVEditor {
         const r = ar + dr;
         const c = ac + dc;
         while (this.grid.length <= r) this.grid.push([]);
-        this.grid[r][c] = '';
-        this.updateCellValue(r, c, values[dc]);
         const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
+        const srcFormula = internal && formulas[dr] ? formulas[dr][dc] : null;
+        if (srcFormula != null) {
+          this.formulas[cellRef] = this.translateFormula(
+            srcFormula, origin.r + dr, origin.c + dc, r, c,
+          );
+          this.grid[r][c] = '';
+        } else if (internal) {
+          // Copy literals verbatim rather than re-detecting them as equations.
+          delete this.formulas[cellRef];
+          this.grid[r][c] = values[dc];
+        } else {
+          this.grid[r][c] = '';
+          this.updateCellValue(r, c, values[dc]);
+        }
         if (styles && styles[dr] && styles[dr][dc]) {
           this.styles[cellRef] = { ...styles[dr][dc] };
         }
@@ -1155,10 +1378,10 @@ export class CSVEditor {
     const hasRange = !!this.selection;
 
     if (mod && (e.key === 'v' || e.key === 'V')) {
-      if (formulaBar) return; // native paste into the formula bar
-      e.preventDefault();
-      this._commitInlineEdit();
-      this.pasteSelection();
+      // Native paste everywhere: the formula bar / in-cell input pastes
+      // normally, and for the grid we let the browser fire its native 'paste'
+      // event, which carries the clipboard data without triggering a
+      // clipboard-read permission prompt.
       return;
     }
     if (mod && (e.key === 'c' || e.key === 'C')) {
@@ -1244,6 +1467,22 @@ export class CSVEditor {
     r = Math.max(0, Math.min(numRows - 1, r));
     c = Math.max(0, Math.min(numCols - 1, c));
     this.selectCell(r, c, e.shiftKey);
+  }
+
+  /** Native paste: the keyboard shortcut leaves the browser to fire this. */
+  _handlePaste(e) {
+    if (!this.container || !document.body.contains(this.container)) return;
+    // Pastes aimed at the chart dialog, formula bar, or an in-cell editor are
+    // left to the browser.
+    if (this._chartDialog && this._chartDialog.contains(e.target)) return;
+    const tag = e.target && e.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (!this.selectedCell) return;
+    const text = e.clipboardData && e.clipboardData.getData('text/plain');
+    if (!text) return;
+    e.preventDefault();
+    this._commitInlineEdit();
+    this._pasteTSV(text);
   }
 
   // ----- Mobile touch selection gesture -------------------------------
@@ -2022,6 +2261,10 @@ export class CSVEditor {
     if (this._keydownHandler) {
       document.removeEventListener('keydown', this._keydownHandler);
       this._keydownHandler = null;
+    }
+    if (this._pasteHandler) {
+      document.removeEventListener('paste', this._pasteHandler);
+      this._pasteHandler = null;
     }
   }
 

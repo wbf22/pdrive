@@ -74,7 +74,12 @@ export class BrowserView {
       root.innerHTML = '<p class="browser-empty">Loading…</p>'
       return
     }
+    // Refreshing the folder currently shown (e.g. after creating, deleting or
+    // renaming something) shouldn't lose the reader's place. A different
+    // folder gets a fresh element above, so this only kicks in on a re-render.
+    const scrollTop = root.scrollTop
     root.innerHTML = this.html(path, files, error)
+    root.scrollTop = scrollTop
   }
 
   html(path, files, error) {
