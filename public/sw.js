@@ -1,5 +1,11 @@
-const VERSION = 'pdrive-v67'
+const VERSION = 'pdrive-v68'
 const CACHE_NAME = `pdrive-${VERSION}`
+
+// How long to wait for the server before falling back to the cache. The server
+// is on the local network, so it answers in milliseconds when it's reachable.
+// Keeping this short means a phone that still looks online (e.g. wifi off but
+// mobile data on) can't reach the LAN server and hang on the app shell.
+const NETWORK_TIMEOUT = 1500
 
 // App shell precached on install so the first offline load works.
 // New app files don't need to be added here — they're cached on first use.
@@ -98,6 +104,35 @@ function toCacheable(response) {
   })
 }
 
+// Wait for a network request, but only up to timeoutMs. Rejects once the
+// timeout elapses so an unreachable server can't leave a request (and, for a
+// script, the whole app) hanging until the browser gives up. The request is
+// left to finish in the background; the result is simply ignored.
+function fetchBounded(request, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Network timeout')), timeoutMs)
+    fetch(request).then(
+      (response) => { clearTimeout(timer); resolve(response) },
+      (error) => { clearTimeout(timer); reject(error) },
+    )
+  })
+}
+
+// Remember when the server last looked unreachable. While it does, app-shell
+// requests are served straight from the cache, so an offline launch only pays
+// the timeout once (on the navigation) instead of once per script and style.
+let serverLooksDownUntil = 0
+const markServerDown = () => { serverLooksDownUntil = Date.now() + 15000 }
+const serverLooksDown = () => Date.now() < serverLooksDownUntil
+
+// Store a successful response for later offline use. The caller checks the
+// status/type; the copy is made here so the returned response stays readable.
+function cacheCopy(request, response) {
+  const copy = response.clone()
+  caches.open(CACHE_NAME).then(cache => cache.put(request, toCacheable(copy)))
+  return response
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event
   if (request.method !== 'GET' || !isSameOrigin(request.url)) return
@@ -106,26 +141,22 @@ self.addEventListener('fetch', (event) => {
 
   // Page navigations: network-first, cached fallback.
   // Opens the app online → always gets the latest HTML.
-  // The network is raced against a short timeout so a slow/unreachable server
-  // never leaves the user staring at a blank page — the cached shell is shown.
+  // Bounded by a timeout so a slow/unreachable server never leaves the user
+  // staring at a blank page — the cached shell is shown instead.
   if (request.mode === 'navigate') {
     const cached = caches.match(request).then(r => r || caches.match('/index.html'))
-    event.respondWith(
-      Promise.race([
-        fetch(request)
-          .then((response) => {
-            if (response && response.status === 200) {
-              const copy = response.clone()
-              caches.open(CACHE_NAME).then(cache => cache.put(request, toCacheable(copy)))
-            }
-            return response
-          })
-          .catch(() => cached),
-        new Promise((resolve) => {
-          setTimeout(() => resolve(cached), 2500)
-        }),
-      ])
-    )
+    event.respondWith((async () => {
+      if (serverLooksDown()) return cached
+      try {
+        const response = await fetchBounded(request, NETWORK_TIMEOUT)
+        serverLooksDownUntil = 0
+        if (response && response.status === 200) cacheCopy(request, response)
+        return response
+      } catch {
+        markServerDown()
+        return cached
+      }
+    })())
     return
   }
 
@@ -134,15 +165,21 @@ self.addEventListener('fetch', (event) => {
   // index.html pair with a stale app.js — new controls appear but do nothing,
   // because the handler that would run them isn't in the loaded build. So the
   // HTML and the scripts it references must always come from the same build.
-  event.respondWith(
-    fetch(request)
-      .then((response) => {
-        if (response && response.status === 200 && response.type === 'basic') {
-          const copy = response.clone()
-          caches.open(CACHE_NAME).then(cache => cache.put(request, toCacheable(copy)))
-        }
-        return response
-      })
-      .catch(() => caches.match(request).then(cached => cached || Response.error()))
-  )
+  // The fetch is bounded, and once the server has proven unreachable the cached
+  // asset is served immediately, so the app opens instantly offline.
+  event.respondWith((async () => {
+    const cached = await caches.match(request)
+    if (cached && serverLooksDown()) return cached
+    try {
+      const response = await fetchBounded(request, NETWORK_TIMEOUT)
+      serverLooksDownUntil = 0
+      if (response && response.status === 200 && response.type === 'basic') {
+        cacheCopy(request, response)
+      }
+      return response
+    } catch {
+      markServerDown()
+      return cached || Response.error()
+    }
+  })())
 })
