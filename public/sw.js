@@ -1,4 +1,4 @@
-const VERSION = 'pdrive-v68'
+const VERSION = 'pdrive-v71'
 const CACHE_NAME = `pdrive-${VERSION}`
 
 // How long to wait for the server before falling back to the cache. The server
@@ -146,7 +146,8 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     const cached = caches.match(request).then(r => r || caches.match('/index.html'))
     event.respondWith((async () => {
-      if (serverLooksDown()) return cached
+      // The OS already knows there's no network — don't burn the timeout.
+      if (serverLooksDown() || self.navigator.onLine === false) return cached
       try {
         const response = await fetchBounded(request, NETWORK_TIMEOUT)
         serverLooksDownUntil = 0
@@ -169,7 +170,8 @@ self.addEventListener('fetch', (event) => {
   // asset is served immediately, so the app opens instantly offline.
   event.respondWith((async () => {
     const cached = await caches.match(request)
-    if (cached && serverLooksDown()) return cached
+    // Serve from cache immediately when offline is already known.
+    if (cached && (serverLooksDown() || self.navigator.onLine === false)) return cached
     try {
       const response = await fetchBounded(request, NETWORK_TIMEOUT)
       serverLooksDownUntil = 0

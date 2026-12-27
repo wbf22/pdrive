@@ -64,6 +64,9 @@ export class ImageEditor {
         </div>
         <div class="toolbar">
           <div class="tool-scroll">
+            <button class="btn btn-sm" id="editorUndoBtn" title="Undo (Ctrl+Z)" aria-label="Undo (Ctrl+Z)" disabled>${icon('undo')}</button>
+            <button class="btn btn-sm" id="editorRedoBtn" title="Redo (Ctrl+Y)" aria-label="Redo (Ctrl+Y)" disabled>${icon('redo')}</button>
+            <span class="toolbar-divider"></span>
             <input type="color" id="editorColorPicker" class="color-picker-input" value="#ff0000" title="Colour" aria-label="Colour" />
             <button class="color-swatch" data-color="#ff0000" style="background:#ff0000" title="Red" aria-label="Red"></button>
             <button class="color-swatch" data-color="#00ff00" style="background:#00ff00" title="Green" aria-label="Green"></button>
@@ -77,8 +80,6 @@ export class ImageEditor {
               <span id="thicknessVal">5px</span>
             </label>
             <span class="toolbar-divider"></span>
-            <button class="btn btn-sm" id="editorUndoBtn" title="Undo (Ctrl+Z)" aria-label="Undo (Ctrl+Z)" disabled>${icon('undo')}</button>
-            <button class="btn btn-sm" id="editorRedoBtn" title="Redo (Ctrl+Y)" aria-label="Redo (Ctrl+Y)" disabled>${icon('redo')}</button>
             <button class="btn btn-sm" id="editorCopyBtn" title="Copy selection (Ctrl+C)" aria-label="Copy selection (Ctrl+C)" disabled>${icon('copy')}</button>
             <button class="btn btn-sm" id="editorPasteBtn" title="Paste (Ctrl+V)" aria-label="Paste (Ctrl+V)" disabled>${icon('paste')}</button>
             <span class="toolbar-divider"></span>

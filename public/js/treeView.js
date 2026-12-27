@@ -371,7 +371,9 @@ export class TreeView {
     const nodeIcon = isDir ? '<span class="tree-folder"></span>' : sheetIcon(node.name)
 
     let badge = ''
-    if (node.offline && !isDir) {
+    if (isDir && node.pendingAction) {
+      badge = '<span class="tree-badge badge-pending" title="Pending upload"></span>'
+    } else if (node.offline && !isDir) {
       badge = '<span class="tree-badge badge-offline" title="Available offline"></span>'
       if (node.pendingAction === 'update' || node.pendingAction === 'create') {
         badge = '<span class="tree-badge badge-pending" title="Pending upload"></span>'

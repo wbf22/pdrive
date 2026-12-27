@@ -104,7 +104,7 @@ export class BrowserView {
     } else if (!files.length) {
       html += this.hooks.isOnline()
         ? `<div class="browser-empty"><p>This folder is empty.</p><button class="btn btn-primary" data-create>${icon('plus')}Add something</button></div>`
-        : `<div class="browser-empty"><p>You're offline. Files you've chosen to keep offline show up here.</p></div>`
+        : `<div class="browser-empty"><p>Nothing from this folder is kept offline. New files you add here will sync when you reconnect.</p><button class="btn btn-primary" data-create>${icon('plus')}Add something</button></div>`
     }
     return html
   }

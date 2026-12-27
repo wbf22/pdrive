@@ -152,3 +152,30 @@ export async function removePendingAction(id) {
   return waitTx(tx)
 }
 
+// Drop every queued change for a path (and, for folders, everything beneath it).
+export async function clearPendingActions(path, { includeChildren = false } = {}) {
+  // Read in one transaction, then delete in another: awaiting between requests
+  // inside a single IndexedDB transaction can leave it inactive.
+  const actions = await getPendingActions()
+  const doomed = actions.filter(a =>
+    a.path === path || (includeChildren && String(a.path).startsWith(path + '/')))
+  if (doomed.length === 0) return
+  const db = await openDB()
+  const tx = db.transaction('pending', 'readwrite')
+  const store = tx.objectStore('pending')
+  for (const a of doomed) store.delete(a.id)
+  return waitTx(tx)
+}
+
+// Queue a change for a path, replacing any pending change for the same path so
+// repeated edits offline collapse into a single upload instead of piling up.
+export async function replacePendingAction(path, action) {
+  const actions = await getPendingActions()
+  const stale = actions.filter(a => a.path === path)
+  const db = await openDB()
+  const tx = db.transaction('pending', 'readwrite')
+  const store = tx.objectStore('pending')
+  for (const a of stale) store.delete(a.id)
+  store.add({ ...action, createdAt: Date.now() })
+  return waitTx(tx)
+}

@@ -276,6 +276,19 @@ def _finalize_upload(upload_id: str) -> dict:
 
 # ── HTTP Handler ────────────────────────────────────────────────────
 class PDriveHandler(http.server.BaseHTTPRequestHandler):
+    # HTTP/1.1 turns on keep-alive, so the browser reuses a single TCP+TLS
+    # connection for the whole app shell (~24 requests) instead of opening a
+    # fresh connection — and paying a fresh TLS handshake — for every file.
+    # This is the dominant startup cost on a phone reading over the HTTPS LAN.
+    # Every response path already sends Content-Length, which keep-alive needs.
+    protocol_version = "HTTP/1.1"
+    # Don't let an idle keep-alive connection pin a worker thread forever.
+    timeout = 30
+    # Response headers and body are written as two small segments; without this
+    # Nagle + delayed ACK adds a ~40 ms stall to every keep-alive request.
+    disable_nagle_algorithm = True
+    # Request body, drained once per request and reused by _read_body().
+    _body = None
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[PDrive] %s - %s\n" % (self.client_address[0], fmt % args))
@@ -342,6 +355,12 @@ class PDriveHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _read_body(self) -> bytes:
+        # The body is drained once per request (see do_POST). Reusing it keeps
+        # keep-alive safe: a handler that returns early (e.g. 401 before auth)
+        # must still have consumed the body, or it would be read back as the
+        # next request on the same connection.
+        if self._body is not None:
+            return self._body
         length = int(self.headers.get("Content-Length", "0"))
         if length == 0:
             return b""
@@ -376,6 +395,7 @@ class PDriveHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        self._body = None  # GETs carry no body; don't reuse a prior POST's
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
@@ -398,6 +418,9 @@ class PDriveHandler(http.server.BaseHTTPRequestHandler):
         self._send_error(404, "Not found")
 
     def do_POST(self):
+        # Drain the body up front so every early-return path (401, 404, …)
+        # leaves the keep-alive connection in sync for the next request.
+        self._body = self.rfile.read(int(self.headers.get("Content-Length", "0") or 0))
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 

@@ -1,11 +1,4 @@
 import { TreeView } from './treeView.js'
-import { TextEditor } from './editors/textEditor.js'
-import { ImageViewer } from './editors/imageViewer.js'
-import { MarkdownEditor } from './editors/markdownEditor.js'
-import { CSVEditor } from './editors/csvEditor.js'
-import { PDFViewer } from './editors/pdfViewer.js'
-import { DocxViewer } from './editors/docxViewer.js'
-import { AudioViewer, AUDIO_EXTENSIONS } from './editors/audioViewer.js'
 
 import * as api from './api.js'
 import * as db from './db.js'
@@ -1098,9 +1091,13 @@ class PDriveApp {
     this.editorContainer.innerHTML = '<p class="browser-empty">Loading…</p>'
 
     try {
-      if (AUDIO_EXTENSIONS.includes(filePath.split('.').pop().toLowerCase())) {
+      const ext = filePath.split('.').pop().toLowerCase()
+
+      if (fileKind(filePath) === 'audio') {
         // Audio goes straight to the download route: it's usually over the
         // read route's 12 MB limit, and <audio> can't use its base64 anyway.
+        const { AudioViewer } = await import('./editors/audioViewer.js')
+        if (this.activeFilePath !== filePath) return
         const viewer = new AudioViewer(this.editorContainer)
         this.activeEditor = viewer
         await viewer.render(filePath)
@@ -1123,7 +1120,6 @@ class PDriveApp {
       // Another page may have been opened while this one loaded.
       if (this.activeFilePath !== filePath) return
 
-      const ext = filePath.split('.').pop().toLowerCase()
       const content = fileData.content
 
       if (fileData.type === 'too_large' || fileData.size > 12 * 1024 * 1024) {
@@ -1134,11 +1130,18 @@ class PDriveApp {
         return
       }
 
+      // Editors (and their heavy dependencies — CSV grids, pdf.js glue, the
+      // image editor) are imported on demand so launch doesn't pay for the
+      // whole suite. The service worker precaches them, so they load offline.
       if (fileData.type === 'image') {
+        const { ImageViewer } = await import('./editors/imageViewer.js')
+        if (this.activeFilePath !== filePath) return
         const viewer = new ImageViewer(this.editorContainer, (base64Data, encoding) => this.saveFile(base64Data, encoding || 'base64'))
         viewer.render(content, fileData.mime, filePath.split('/').pop())
         this.activeEditor = viewer
       } else if (ext === 'csv') {
+        const { CSVEditor } = await import('./editors/csvEditor.js')
+        if (this.activeFilePath !== filePath) return
         const csvEd = new CSVEditor(
           this.editorContainer,
           csv => this.saveFile(csv),
@@ -1152,22 +1155,30 @@ class PDriveApp {
         csvEd.render(content)
         this.activeEditor = csvEd
       } else if (ext === 'md') {
+        const { MarkdownEditor } = await import('./editors/markdownEditor.js')
+        if (this.activeFilePath !== filePath) return
         const mdEd = new MarkdownEditor(this.editorContainer, md => this.saveFile(md), msg => this.showToast(msg))
         mdEd.render(content)
         this.activeEditor = mdEd
       } else if (ext === 'pdf') {
+        const { PDFViewer } = await import('./editors/pdfViewer.js')
+        if (this.activeFilePath !== filePath) return
         const viewer = new PDFViewer(
           this.editorContainer,
           (base64Data, encoding) => this.saveFile(base64Data, encoding || 'base64'),
           msg => this.showToast(msg)
         )
-        viewer.render(filePath, fileData.content)
+        viewer.render(filePath, content)
         this.activeEditor = viewer
       } else if (ext === 'docx') {
+        const { DocxViewer } = await import('./editors/docxViewer.js')
+        if (this.activeFilePath !== filePath) return
         const viewer = new DocxViewer(this.editorContainer, null)
-        viewer.render(filePath, fileData.content)
+        viewer.render(filePath, content)
         this.activeEditor = viewer
       } else {
+        const { TextEditor } = await import('./editors/textEditor.js')
+        if (this.activeFilePath !== filePath) return
         const textEd = new TextEditor(this.editorContainer, text => this.saveFile(text))
         textEd.render(content)
         this.activeEditor = textEd
@@ -1596,8 +1607,9 @@ class PDriveApp {
 
         await fileStore.writeFile(target, content, encoding)
         this.actionModal.classList.add('hidden')
-        this.showToast('File created')
-        await this.loadTree()
+        this.showToast(this.isOnline ? 'File created' : 'File created offline (will sync when connected)')
+        if (this.isOnline) await this.loadTree()
+        else await this.loadOfflineTree()
         this.openFile(target)
       } catch (e) { alert('Failed: ' + e.message) }
     }
@@ -1618,10 +1630,11 @@ class PDriveApp {
       if (!name) return
       const target = name.startsWith('/') ? name : '/' + name
       try {
-        await api.createFolder(target)
+        const { queued } = await fileStore.createFolder(target)
         this.actionModal.classList.add('hidden')
-        this.showToast('Folder created')
-        await this.loadTree()
+        this.showToast(queued ? 'Folder created offline (will sync when connected)' : 'Folder created')
+        if (this.isOnline) await this.loadTree()
+        else await this.loadOfflineTree()
       } catch (e) { alert('Failed: ' + e.message) }
     }
     setTimeout(() => this.focusAtEnd(document.getElementById('newFolderInput')), 100)
@@ -1771,8 +1784,14 @@ class PDriveApp {
               // The push succeeded — mark the cache synced so it's not overwritten.
               const cached = await db.getCachedFile(action.path)
               if (cached && cached.offline) {
-                await db.markSynced(action.path)
+                // Record the server's mtime so the next reconcile doesn't treat
+                // this upload as a fresh server-side modification.
+                let mtime
+                try { mtime = (await fileStore.readFile(action.path, { fromServer: true })).mtime } catch { /* keep existing */ }
+                await db.markSynced(action.path, mtime)
               }
+            } else if (action.type === 'mkdir') {
+              await api.createFolder(action.path)
             } else if (action.type === 'delete') {
               try {
                 // Check if server has modifications

@@ -132,10 +132,30 @@ async function listOfflineDir(path) {
   const offlineFiles = await db.getAllOfflineFiles()
   const pending = await db.getPendingActions()
   const pendingMap = {}
-  for (const a of pending) pendingMap[a.path] = a.type
+  const madeDirs = new Set()
+  for (const a of pending) {
+    if (a.path) pendingMap[a.path] = a.type
+    // Folders created offline have no cached files to derive them from, so
+    // remember them explicitly and surface them in the listing below.
+    if (a.type === 'mkdir' && a.path) madeDirs.add(a.path)
+  }
 
   const prefix = path === '/' ? '' : path
   const entries = new Map()
+
+  const ensureDir = (name, fullPath) => {
+    if (entries.has(name)) return
+    entries.set(name, {
+      name,
+      path: fullPath,
+      isDirectory: true,
+      size: 0,
+      mtime: null,
+      offline: true,
+      pendingAction: pendingMap[fullPath] || null,
+    })
+  }
+
   for (const f of offlineFiles) {
     if (!f.path.startsWith(prefix + '/')) continue
     const rest = f.path.slice(prefix.length).replace(/^\/+/, '')
@@ -153,21 +173,43 @@ async function listOfflineDir(path) {
           pendingAction: pendingMap[f.path] || null,
         })
       }
-    } else if (!entries.has(name)) {
-      entries.set(name, {
-        name,
-        path: prefix ? prefix + '/' + name : '/' + name,
-        isDirectory: true,
-        size: 0,
-        mtime: null,
-      })
+    } else {
+      ensureDir(name, prefix ? prefix + '/' + name : '/' + name)
     }
   }
+
+  for (const full of madeDirs) {
+    if (!full.startsWith(prefix + '/')) continue
+    const rest = full.slice(prefix.length).replace(/^\/+/, '')
+    const parts = rest.split('/')
+    const name = parts[0]
+    ensureDir(name, parts.length === 1 ? full : (prefix ? prefix + '/' + name : '/' + name))
+  }
+
   return { path, files: [...entries.values()] }
 }
 
+// Content type and mime for a file that only exists in the offline store,
+// mirroring the server's guess_type() so viewers/editors behave the same.
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp'])
+const IMAGE_MIMES = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+  svg: 'image/svg+xml', webp: 'image/webp', ico: 'image/x-icon', bmp: 'image/bmp',
+}
+
+function offlineMeta(path, encoding) {
+  const ext = String(path).split('.').pop().toLowerCase()
+  if (encoding === 'base64') {
+    if (IMAGE_EXTS.has(ext)) return { contentType: 'image', mime: IMAGE_MIMES[ext] || 'image/png' }
+    return { contentType: 'binary', mime: 'application/octet-stream' }
+  }
+  return { contentType: 'text', mime: 'text/plain; charset=utf-8' }
+}
+
 // Save file content. Online: push to server and refresh the offline cache if
-// marked. Offline: queue a pending update.
+// marked. Offline: store it locally and queue an upload for reconnect. A file
+// that isn't cached yet is a *create* — it needs a cache entry so it shows up
+// in the offline tree and can be reopened before it syncs.
 export async function writeFile(path, content, encoding) {
   if (isOnline()) {
     await api.writeFile(path, content, encoding)
@@ -181,17 +223,62 @@ export async function writeFile(path, content, encoding) {
     }
     return { queued: false }
   }
-  await db.updateCachedContent(path, content)
-  await db.addPendingAction({ type: 'update', path, content, encoding })
+
+  const existing = await db.getCachedFile(path)
+  if (existing) {
+    await db.updateCachedContent(path, content)
+    const pending = await db.getPendingActions()
+    // Keep treating a never-uploaded file as a create so sync doesn't try to
+    // conflict-check against a server copy that doesn't exist yet.
+    const isNew = pending.some(a => a.path === path && a.type === 'create')
+    await db.replacePendingAction(path, { type: isNew ? 'create' : 'update', path, content, encoding })
+    return { queued: true }
+  }
+
+  const meta = offlineMeta(path, encoding)
+  await db.cacheFile(path, content, 0, {
+    ...meta,
+    size: content ? content.length : 0,
+    offline: true,
+    synced: false,
+    pendingAction: 'create',
+  })
+  await db.replacePendingAction(path, { type: 'create', path, content, encoding })
   return { queued: true }
 }
 
-// Delete a file/folder. Online: hit the server. Offline: queue a pending delete.
+// Create a folder. Online: hit the server. Offline: queue it and remember the
+// path so the folder appears in the offline tree before it syncs.
+export async function createFolder(path) {
+  if (isOnline()) {
+    await api.createFolder(path)
+    return { queued: false }
+  }
+  await db.replacePendingAction(path, { type: 'mkdir', path })
+  return { queued: true }
+}
+
+// Delete a file/folder. Online: hit the server. Offline: queue a pending delete —
+// unless the item was itself created offline and never uploaded, in which case
+// the queued create/mkdir is simply discarded.
 export async function deleteFile(path, isDir) {
   if (isOnline()) {
     await api.deleteItem(path, isDir)
     return { queued: false }
   }
+
+  const pending = await db.getPendingActions()
+  const isUnderPath = p => p === path || (isDir && String(p).startsWith(path + '/'))
+  const neverUploaded = pending.some(a =>
+    (a.type === 'create' || a.type === 'mkdir') && isUnderPath(a.path))
+
+  if (neverUploaded) {
+    await db.clearPendingActions(path, { includeChildren: isDir })
+    const cached = await db.getAllOfflineFiles()
+    for (const f of cached) if (isUnderPath(f.path)) await db.unmarkOffline(f.path)
+    return { queued: false, local: true }
+  }
+
   await db.addPendingAction({ type: 'delete', path })
   await db.unmarkOffline(path)
   return { queued: true }
