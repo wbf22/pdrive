@@ -117,12 +117,17 @@ export class CSVEditor {
     this._lastCommit = null; // { key, time } — used to coalesce rapid edits
     this._clipboardStyles = null; // styles carried with the last in-app copy
     this._clipboardFormulas = null; // raw formulas carried with the last in-app copy
+    this._clipboardValues = null; // computed values carried with the last in-app copy
     this._clipboardOrigin = null; // top-left source of the last in-app copy
     this._clipboardText = null; // exact text written by the last in-app copy
+    this._ignorePasteUntil = 0; // debounce native paste right after a values paste
     this._chartDialog = null;
     this._rangeCapture = null;
     this._chartRefreshTimer = null;
     this._pendingChartIds = new Set();
+    this._formulaEditTimer = null; // deferred repaint/commit for formula-bar typing
+    this._pendingFormulaEdit = null; // { r, c } behind that timer
+    this._selectedCellEl = null; // cached DOM node of the active cell
   }
 
   // Parse CSV string into grid, formulas, styles
@@ -540,6 +545,7 @@ export class CSVEditor {
 
     // Event listeners
     this.formulaInput.addEventListener('input', (e) => this.onFormulaInputChange(e.target.value));
+    this.formulaInput.addEventListener('blur', () => this._flushFormulaEdit());
     this.container.querySelector('#csvAddRowBtn').addEventListener('click', () => this.addRow());
     this.container.querySelector('#csvAddColBtn').addEventListener('click', () => this.addCol());
     this.container.querySelector('#csvSaveBtn').addEventListener('click', () => this.save());
@@ -805,12 +811,15 @@ export class CSVEditor {
   }
 
   _applySelectionUI() {
+    this._selectedCellEl = null;
     if (this.tableBody) {
       this.tableBody.querySelectorAll('.csv-cell').forEach(cell => {
         const r = parseInt(cell.getAttribute('data-r'));
         const c = parseInt(cell.getAttribute('data-c'));
         cell.classList.toggle('range-selected', this._isInSelection(r, c));
-        cell.classList.toggle('selected', !!this.selectedCell && this.selectedCell.r === r && this.selectedCell.c === c);
+        const isActive = !!this.selectedCell && this.selectedCell.r === r && this.selectedCell.c === c;
+        cell.classList.toggle('selected', isActive);
+        if (isActive) this._selectedCellEl = cell;
       });
     }
     // Highlight the column letters and row numbers covering the selection, the
@@ -1137,8 +1146,46 @@ export class CSVEditor {
   onFormulaInputChange(val) {
     if (!this.selectedCell) return;
     const { r, c } = this.selectedCell;
+    // A pending edit for a different cell (e.g. the formula bar was used for
+    // another cell first) is flushed before starting this one.
+    if (this._pendingFormulaEdit && (this._pendingFormulaEdit.r !== r || this._pendingFormulaEdit.c !== c)) {
+      this._flushFormulaEdit();
+    }
     this.updateCellValue(r, c, val);
-    this.refreshGrid();
+    // Paint the edited cell right away so the grid tracks what's being typed.
+    this._refreshCellDisplay(r, c);
+    // Repainting the whole sheet and snapshotting for undo are both O(sheet
+    // size); doing them on every keystroke is what made the formula bar drag.
+    // Defer them until typing pauses (or the edit ends).
+    this._pendingFormulaEdit = { r, c };
+    clearTimeout(this._formulaEditTimer);
+    this._formulaEditTimer = setTimeout(() => this._flushFormulaEdit(), 300);
+  }
+
+  // Repaint a single cell's displayed value (used while the formula bar is
+  // being typed into). Cheap: no full-sheet scan.
+  _refreshCellDisplay(r, c) {
+    if (!this.tableBody) return;
+    let cell = this._selectedCellEl;
+    if (!cell || parseInt(cell.getAttribute('data-r')) !== r || parseInt(cell.getAttribute('data-c')) !== c) {
+      cell = this._cellElFor(r, c);
+    }
+    if (!cell || (this._activeInlineInput && cell.contains(this._activeInlineInput))) return;
+    const next = this.getCellDisplay(r, c);
+    if (cell.textContent !== next) cell.textContent = next;
+  }
+
+  // Run the deferred work for a formula-bar edit: repaint dependent cells, keep
+  // expanded columns sized, record one undo step, and refresh affected charts.
+  _flushFormulaEdit() {
+    clearTimeout(this._formulaEditTimer);
+    this._formulaEditTimer = null;
+    const pending = this._pendingFormulaEdit;
+    this._pendingFormulaEdit = null;
+    if (!pending) return;
+    const { r, c } = pending;
+    this._refreshDisplayedValues(this._activeInlineInput ? this._activeInlineInput.closest('td') : null);
+    if (this._hasExpandedCells()) this._applyColumnWidths();
     // Keystrokes in the formula bar coalesce into one undo step per cell.
     this._commit(`formula:${r},${c}`);
     this._scheduleChartRefresh({ r1: r, c1: c, r2: r, c2: c });
@@ -1287,7 +1334,10 @@ export class CSVEditor {
       if (cell === exceptCell) return;
       const r = parseInt(cell.getAttribute('data-r'));
       const c = parseInt(cell.getAttribute('data-c'));
-      cell.textContent = this.getCellDisplay(r, c);
+      const next = this.getCellDisplay(r, c);
+      // Only touch the DOM when the text actually changed — rewriting every
+      // cell on each keystroke is what made editing on big sheets feel laggy.
+      if (cell.textContent !== next) cell.textContent = next;
     });
   }
 
@@ -1377,19 +1427,24 @@ export class CSVEditor {
     const lines = [];
     const styleRows = [];
     const formulaRows = [];
+    const valueRows = [];
     for (let r = r1; r <= r2; r++) {
       const row = [];
       const styleRow = [];
       const formulaRow = [];
+      const valueRow = [];
       for (let c = c1; c <= c2; c++) {
         row.push(this.tsvEscape(this.getRawValue(r, c)));
         const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
         styleRow.push(this.styles[cellRef] ? { ...this.styles[cellRef] } : null);
         formulaRow.push(cellRef in this.formulas ? this.formulas[cellRef] : null);
+        // Evaluated result, ignoring display formatting — for "paste values".
+        valueRow.push(this.getDisplayValue(r, c));
       }
       lines.push(row.join('\t'));
       styleRows.push(styleRow);
       formulaRows.push(formulaRow);
+      valueRows.push(valueRow);
     }
     const text = lines.join('\n');
     this._writeClipboard(text);
@@ -1397,6 +1452,7 @@ export class CSVEditor {
     // Remember the formulas and where they came from so a paste can shift the
     // cell references to match the new location.
     this._clipboardFormulas = formulaRows;
+    this._clipboardValues = valueRows;
     this._clipboardOrigin = { r: r1, c: c1 };
     this._clipboardText = text;
     const count = (r2 - r1 + 1) * (c2 - c1 + 1);
@@ -1406,55 +1462,76 @@ export class CSVEditor {
   // Paste from the cell action menu. Reading the clipboard this way can make
   // the browser ask for clipboard permission, so keyboard paste goes through
   // the native 'paste' event instead (see _handlePaste).
-  async pasteSelection() {
+  async pasteSelection(valuesOnly = false) {
     if (!this.selectedCell) return;
     let tsv = null;
-    if (navigator.clipboard && navigator.clipboard.readText) {
+    // For "paste values", prefer the data captured by the last in-app copy.
+    // The computed values are already in memory, so there's no need to read the
+    // OS clipboard — doing so makes Firefox (and some other browsers) pop up a
+    // clipboard-permission "Paste" prompt every time.
+    if (valuesOnly && this._clipboardValues && this._clipboardText != null) {
+      tsv = this._clipboardText;
+    } else if (navigator.clipboard && navigator.clipboard.readText) {
       try { tsv = await navigator.clipboard.readText(); } catch { tsv = null; }
+    }
+    // Fall back to the last in-app copy if the clipboard was unreadable.
+    if (!tsv && this._clipboardValues && this._clipboardText != null) {
+      tsv = this._clipboardText;
     }
     if (!tsv) {
       this.onNotify?.('Clipboard is empty or unavailable');
       return;
     }
-    this._pasteTSV(tsv);
+    this._pasteTSV(tsv, { valuesOnly });
   }
 
   /** Write tab/newline separated clipboard text into the grid. */
-  _pasteTSV(tsv) {
+  _pasteTSV(tsv, { valuesOnly = false } = {}) {
     const rows = tsv.split(/\r?\n/);
     const { r: ar, c: ac } = this.selectedCell;
-    const styles = this._clipboardStyles;
-    const formulas = this._clipboardFormulas;
-    const origin = this._clipboardOrigin;
     // An in-app copy carries the original formulas and their location, so cell
     // references can be shifted to suit the paste target. Anything else is
     // treated as fresh text.
-    const internal = !!formulas && !!origin &&
+    const internal = !!this._clipboardFormulas && !!this._clipboardOrigin &&
       tsv.replace(/\r\n/g, '\n') === this._clipboardText;
+    // Paste values: no formulas to translate and no styles to carry.
+    const styles = valuesOnly ? null : this._clipboardStyles;
+    const formulas = valuesOnly ? null : this._clipboardFormulas;
+    const values = valuesOnly ? this._clipboardValues : null;
+    const origin = this._clipboardOrigin;
     let written = 0;
     for (let dr = 0; dr < rows.length; dr++) {
-      const values = this.parseTSVLine(rows[dr]);
-      for (let dc = 0; dc < values.length; dc++) {
+      const cells = this.parseTSVLine(rows[dr]);
+      for (let dc = 0; dc < cells.length; dc++) {
         const r = ar + dr;
         const c = ac + dc;
         while (this.grid.length <= r) this.grid.push([]);
         const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
-        const srcFormula = internal && formulas[dr] ? formulas[dr][dc] : null;
-        if (srcFormula != null) {
-          this.formulas[cellRef] = this.translateFormula(
-            srcFormula, origin.r + dr, origin.c + dc, r, c,
-          );
-          this.grid[r][c] = '';
-        } else if (internal) {
-          // Copy literals verbatim rather than re-detecting them as equations.
+        if (valuesOnly) {
+          // Literal result only: drop any formula and leave destination styles alone.
+          const literal = (internal && values && values[dr] && values[dr][dc] != null)
+            ? values[dr][dc]
+            : cells[dc];
           delete this.formulas[cellRef];
-          this.grid[r][c] = values[dc];
+          this.grid[r][c] = literal;
         } else {
-          this.grid[r][c] = '';
-          this.updateCellValue(r, c, values[dc]);
-        }
-        if (styles && styles[dr] && styles[dr][dc]) {
-          this.styles[cellRef] = { ...styles[dr][dc] };
+          const srcFormula = internal && formulas[dr] ? formulas[dr][dc] : null;
+          if (srcFormula != null) {
+            this.formulas[cellRef] = this.translateFormula(
+              srcFormula, origin.r + dr, origin.c + dc, r, c,
+            );
+            this.grid[r][c] = '';
+          } else if (internal) {
+            // Copy literals verbatim rather than re-detecting them as equations.
+            delete this.formulas[cellRef];
+            this.grid[r][c] = cells[dc];
+          } else {
+            this.grid[r][c] = '';
+            this.updateCellValue(r, c, cells[dc]);
+          }
+          if (styles && styles[dr] && styles[dr][dc]) {
+            this.styles[cellRef] = { ...styles[dr][dc] };
+          }
         }
         written++;
       }
@@ -1467,7 +1544,8 @@ export class CSVEditor {
       r2: ar + rows.length - 1,
       c2: ac + Math.max(...rows.map(row => this.parseTSVLine(row).length)) - 1,
     });
-    this.onNotify?.(`Pasted ${written} cell${written === 1 ? '' : 's'}`);
+    const noun = valuesOnly ? 'value' : 'cell';
+    this.onNotify?.(`Pasted ${written} ${noun}${written === 1 ? '' : 's'}`);
   }
 
   clearSelection() {
@@ -1574,6 +1652,7 @@ export class CSVEditor {
   }
 
   _commitInlineEdit() {
+    this._flushFormulaEdit();
     if (this._activeInlineInput) {
       const input = this._activeInlineInput;
       this._activeInlineInput = null;
@@ -1594,10 +1673,18 @@ export class CSVEditor {
     const hasRange = !!this.selection;
 
     if (mod && (e.key === 'v' || e.key === 'V')) {
-      // Native paste everywhere: the formula bar / in-cell input pastes
-      // normally, and for the grid we let the browser fire its native 'paste'
-      // event, which carries the clipboard data without triggering a
-      // clipboard-read permission prompt.
+      // Inputs (formula bar / in-cell editor) paste natively as before.
+      if (editing) return;
+      if (e.shiftKey) {
+        // Ctrl+Shift+V = paste values. Browsers don't reliably fire a native
+        // 'paste' event for this combo, so read the clipboard ourselves.
+        e.preventDefault();
+        this._ignorePasteUntil = Date.now() + 400;
+        this._closeCellMenu();
+        this._commitInlineEdit();
+        this.pasteSelection(true);
+      }
+      // Plain Ctrl+V falls through to the native 'paste' event (see _handlePaste).
       return;
     }
     if (mod && (e.key === 'c' || e.key === 'C')) {
@@ -1739,6 +1826,8 @@ export class CSVEditor {
   /** Native paste: the keyboard shortcut leaves the browser to fire this. */
   _handlePaste(e) {
     if (!this.container || !document.body.contains(this.container)) return;
+    // A Ctrl+Shift+V we already handled can still fire a native paste; ignore it.
+    if (Date.now() < this._ignorePasteUntil) return;
     // Pastes aimed at the chart dialog, formula bar, or an in-cell editor are
     // left to the browser.
     if (this._chartDialog && this._chartDialog.contains(e.target)) return;
@@ -1905,6 +1994,7 @@ export class CSVEditor {
       { label: 'Cut', action: () => { this._closeCellMenu(); this.cutSelection(); } },
       { label: 'Copy', action: () => { this._closeCellMenu(); this.copySelection(); } },
       { label: 'Paste', action: () => { this._closeCellMenu(); this.pasteSelection(); } },
+      { label: 'Paste values', action: () => { this._closeCellMenu(); this.pasteSelection(true); } },
       { label: 'Clear', action: () => { this._closeCellMenu(); this.clearSelection(); } },
     ];
     this._renderMenu(x, y, items, true);
@@ -2605,6 +2695,8 @@ export class CSVEditor {
     this._closeChartDialog();
     clearTimeout(this._chartRefreshTimer);
     this._chartRefreshTimer = null;
+    clearTimeout(this._formulaEditTimer);
+    this._formulaEditTimer = null;
     if (this._keydownHandler) {
       document.removeEventListener('keydown', this._keydownHandler);
       this._keydownHandler = null;
