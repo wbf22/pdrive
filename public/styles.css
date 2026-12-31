@@ -1612,6 +1612,11 @@ button:disabled {
   height: auto;
 }
 
+/* Widened so the text fits on one line — never truncate it with an ellipsis. */
+.csv-cell.expanded {
+  text-overflow: clip;
+}
+
 .csv-cell.selected {
   outline: 2px solid var(--kind-text);
   background-color: color-mix(in srgb, var(--kind-text) 14%, transparent);

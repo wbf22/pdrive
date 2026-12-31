@@ -11,6 +11,7 @@ import {
 } from './chartRenderer.js';
 
 const MAX_HISTORY = 120;
+const DEFAULT_CELL_COLOR = '#00ffaa';
 
 // Equation syntax, ported from the terminal editor (micro_spreadsheet.py) so
 // both spreadsheets read formulas the same way. Formulas don't need a leading
@@ -227,7 +228,8 @@ export class CSVEditor {
 
   parseMetaLine(line) {
     // e.g., <meta> c4=b4*1  OR  <meta> color b6=13,115,30  OR  <meta> wrap a2
-    //  OR  <meta> float row 2  OR  <meta> float col C
+    //  OR  <meta> float row 2  OR  <meta> float col C  OR  <meta> expand a2
+    //  OR  <meta> commas a2  OR  <meta> decimals a2=2
     const content = line.substring(6).trim();
     if (content.toLowerCase().startsWith('float')) {
       const parts = content.substring(5).trim().split(/\s+/);
@@ -264,6 +266,25 @@ export class CSVEditor {
     } else if (content.toLowerCase().startsWith('wrap ')) {
       const cell = content.substring(5).trim().toLowerCase();
       this.styles[cell] = { ...(this.styles[cell] || {}), wrap: true };
+    } else if (content.toLowerCase().startsWith('expand ')) {
+      const cell = content.substring(7).trim().toLowerCase();
+      this.styles[cell] = { ...(this.styles[cell] || {}), expand: true };
+    } else if (content.toLowerCase().startsWith('commas ')) {
+      const cell = content.substring(7).trim().toLowerCase();
+      this.styles[cell] = { ...(this.styles[cell] || {}), commas: true };
+    } else if (content.toLowerCase().startsWith('decimals ')) {
+      const parts = content.substring(9).split('=');
+      if (parts.length === 2) {
+        const cell = parts[0].trim().toLowerCase();
+        const n = parseInt(parts[1].trim(), 10);
+        if (!isNaN(n) && n >= 0) {
+          this.styles[cell] = { ...(this.styles[cell] || {}), decimals: n };
+        } else {
+          this.metaLines.push(line);
+        }
+      } else {
+        this.metaLines.push(line);
+      }
     } else if (content.includes('=')) {
       const parts = content.split('=');
       const cell = parts[0].trim().toLowerCase();
@@ -343,6 +364,41 @@ export class CSVEditor {
 
     const result = this.evaluateExpression(expr, visited);
     return result === null ? '#ERR!' : String(result);
+  }
+
+  // What a cell shows in the grid (never while it's being edited): the raw/
+  // computed value, run through the cell's number-display meta tags if any.
+  getCellDisplay(r, c) {
+    const base = this.getDisplayValue(r, c);
+    const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
+    const style = this.styles[cellRef];
+    if (!style || (style.commas === undefined && style.decimals === undefined)) {
+      return base;
+    }
+    return this._formatNumberDisplay(base, style);
+  }
+
+  // Apply "<meta> commas" and "<meta> decimals" to a value. Only plain numbers
+  // are touched, so text, dates and currency keep their original spelling.
+  _formatNumberDisplay(base, style) {
+    const plain = String(base == null ? '' : base).trim().replace(/,/g, '');
+    if (!/^-?(\d+(\.\d+)?|\.\d+)$/.test(plain)) return base;
+    const value = Number(plain);
+    if (!isFinite(value)) return base;
+    // With no decimal count set, keep the number's own digits (trailing zeros
+    // included) and just add grouping.
+    const out = (style.decimals === undefined || style.decimals === null)
+      ? plain
+      : value.toFixed(style.decimals);
+    return style.commas ? this._groupThousands(out) : out;
+  }
+
+  _groupThousands(str) {
+    let sign = '';
+    if (str.startsWith('-')) { sign = '-'; str = str.slice(1); }
+    const [intPart, fracPart] = str.split('.');
+    const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return sign + grouped + (fracPart !== undefined ? '.' + fracPart : '');
   }
 
   /** Numeric value of a referenced cell, or null when it can't be a number. */
@@ -438,7 +494,10 @@ export class CSVEditor {
             <button class="btn btn-sm" id="csvUndoBtn" title="Undo (Ctrl+Z)" aria-label="Undo (Ctrl+Z)" disabled>${icon('undo')}</button>
             <button class="btn btn-sm" id="csvRedoBtn" title="Redo (Ctrl+Y)" aria-label="Redo (Ctrl+Y)" disabled>${icon('redo')}</button>
             <input type="color" id="csvColorPicker" class="color-picker-input" title="Cell text colour" aria-label="Cell text colour" value="#00ffaa" />
+            <button class="btn btn-sm" id="csvColorClearBtn" title="Clear cell colour" aria-label="Clear cell colour">${icon('close')}</button>
             <button class="btn btn-sm" id="csvWrapBtn" title="Wrap text in this cell">Wrap</button>
+            <button class="btn btn-sm" id="csvExpandBtn" title="Widen the column to fit this cell's text">Expand</button>
+            <button class="btn btn-sm" id="csvNumbersBtn" title="Number display — commas and decimal places">Numbers</button>
             <span class="toolbar-divider"></span>
             <button class="btn btn-sm" id="csvAddRowBtn">Row +</button>
             <button class="btn btn-sm" id="csvAddColBtn">Col +</button>
@@ -455,6 +514,7 @@ export class CSVEditor {
         </div>
         <div class="csv-table-container">
           <table class="csv-table" id="csvTable">
+            <colgroup id="csvColgroup"></colgroup>
             <thead>
               <tr id="csvHeaderRow"></tr>
             </thead>
@@ -469,6 +529,7 @@ export class CSVEditor {
     this.tableHeader = this.container.querySelector('#csvHeaderRow');
     this.tableBody = this.container.querySelector('#csvBody');
     this.tableEl = this.container.querySelector('#csvTable');
+    this.colgroup = this.container.querySelector('#csvColgroup');
     this.tableContainer = this.container.querySelector('.csv-table-container');
     this.zoomLabel = this.container.querySelector('#csvZoomLabel');
     this.formulaInput = this.container.querySelector('#csvFormulaInput');
@@ -483,12 +544,15 @@ export class CSVEditor {
     this.container.querySelector('#csvAddColBtn').addEventListener('click', () => this.addCol());
     this.container.querySelector('#csvSaveBtn').addEventListener('click', () => this.save());
     this.container.querySelector('#csvWrapBtn').addEventListener('click', () => this.toggleWrap());
+    this.container.querySelector('#csvExpandBtn').addEventListener('click', () => this.toggleExpand());
+    this.container.querySelector('#csvNumbersBtn').addEventListener('click', () => this.openNumberFormatDialog());
     this.container.querySelector('#csvUndoBtn').addEventListener('click', () => this.undo());
     this.container.querySelector('#csvRedoBtn').addEventListener('click', () => this.redo());
     this.container.querySelector('#csvGraphBtn').addEventListener('click', () => this.openChartDialog('xy'));
     this.container.querySelector('#csvPieBtn').addEventListener('click', () => this.openChartDialog('pie'));
     this.container.querySelector('#csvChartsBtn').addEventListener('click', () => this.openChartList());
     this.colorPicker.addEventListener('change', (e) => this.onColorChange(e.target.value));
+    this.container.querySelector('#csvColorClearBtn').addEventListener('click', () => this.clearColor());
     this.container.querySelector('#csvZoomIn').addEventListener('click', () => this.setZoom(this.zoom + 0.1));
     this.container.querySelector('#csvZoomOut').addEventListener('click', () => this.setZoom(this.zoom - 0.1));
     this.container.querySelector('#csvZoomReset').addEventListener('click', () => this.setZoom(1));
@@ -776,6 +840,21 @@ export class CSVEditor {
     if (wrapBtn) {
       wrapBtn.classList.toggle('active', !!(this.styles[cellRef] && this.styles[cellRef].wrap));
     }
+    const expandBtn = this.container.querySelector('#csvExpandBtn');
+    if (expandBtn) {
+      expandBtn.classList.toggle('active', !!(this.styles[cellRef] && this.styles[cellRef].expand));
+    }
+    const numbersBtn = this.container.querySelector('#csvNumbersBtn');
+    if (numbersBtn) {
+      const st = this.styles[cellRef];
+      numbersBtn.classList.toggle('active', !!(st && (st.commas || (st.decimals !== undefined && st.decimals !== null))));
+    }
+    // Show the active cell's colour in the swatch, defaulting when uncoloured.
+    if (this.colorPicker) {
+      const st = this.styles[cellRef];
+      const hex = st && st.color ? this._rgbStringToHex(st.color) : null;
+      this.colorPicker.value = hex || DEFAULT_CELL_COLOR;
+    }
   }
 
   _collapseSelection() {
@@ -828,7 +907,7 @@ export class CSVEditor {
       bodyHTML += `<tr data-r="${r}" class="${rowFloated ? 'floated-row' : ''}"><td class="row-header${rowFloated ? ' floated-row' : ''}" data-r="${r}">${r + 1}</td>`;
       for (let c = 0; c < numCols; c++) {
         const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
-        const displayVal = this.getDisplayValue(r, c);
+        const displayVal = this.getCellDisplay(r, c);
         const styleObj = this.styles[cellRef];
         let styleAttr = '';
         let cellClass = 'csv-cell';
@@ -841,6 +920,9 @@ export class CSVEditor {
         }
         if (styleObj && styleObj.wrap) {
           cellClass += ' wrapped';
+        }
+        if (styleObj && styleObj.expand) {
+          cellClass += ' expanded';
         }
 
         bodyHTML += `<td class="${cellClass}" data-r="${r}" data-c="${c}" ${styleAttr}>${this.escapeHTML(displayVal)}</td>`;
@@ -863,14 +945,85 @@ export class CSVEditor {
       });
     });
 
-    // Set table width: fill container but never narrower than columns
-    const table = this.container.querySelector('#csvTable');
-    const container = table.parentElement;
-    const cellMin = 90;
-    const tableMin = Math.max(container.clientWidth, numCols * cellMin);
-    table.style.width = tableMin + 'px';
+    // Column widths (explicit for expanded columns) and table width.
+    this._applyColumnWidths();
 
     this._positionFloats();
+  }
+
+  // Size the columns: explicit pixel widths for columns containing an "Expand"
+  // cell, automatic for the rest, and stretch the table to fit. Safe to call
+  // on its own when a cell's text changes underneath an expanded column.
+  _applyColumnWidths() {
+    const numCols = this.grid[0] ? this.grid[0].length : 10;
+    const expandedWidths = this._expandedColWidths(numCols);
+
+    let colHTML = '<col class="csv-gutter-col" style="width:40px">';
+    for (let c = 0; c < numCols; c++) {
+      const w = expandedWidths && expandedWidths[c];
+      colHTML += w ? `<col style="width:${w}px">` : '<col>';
+    }
+    if (this.colgroup) this.colgroup.innerHTML = colHTML;
+
+    if (!this.tableEl) return;
+    const container = this.tableEl.parentElement;
+    const cellMin = 90;
+    // Start from equal columns, then add the extra space the expanded ones need.
+    let totalWidth = 40 + numCols * cellMin;
+    if (expandedWidths) {
+      for (const w of Object.values(expandedWidths)) totalWidth += Math.max(0, w - cellMin);
+    }
+    const tableMin = Math.max(container ? container.clientWidth : 0, totalWidth);
+    this.tableEl.style.width = tableMin + 'px';
+  }
+
+  // True when any cell carries the "Expand" marker.
+  _hasExpandedCells() {
+    return Object.values(this.styles).some(s => s && s.expand);
+  }
+
+  // Column index → width in px for every column containing an "Expand" cell.
+  // The column grows to fit the widest flagged cell so its text needs no wrapping.
+  _expandedColWidths(numCols) {
+    const widths = {};
+    let any = false;
+    for (let c = 0; c < numCols; c++) {
+      let widest = 0;
+      for (let r = 0; r < this.grid.length; r++) {
+        const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
+        const styleObj = this.styles[cellRef];
+        if (!styleObj || !styleObj.expand) continue;
+        widest = Math.max(widest, this._measureTextWidth(this.getCellDisplay(r, c)));
+      }
+      if (widest > 0) {
+        // Measure + horizontal cell padding (10px each side) + borders + slack.
+        widths[c] = Math.max(90, Math.ceil(widest) + 26);
+        any = true;
+      }
+    }
+    return any ? widths : null;
+  }
+
+  // Natural width of a cell's text (longest line) in the table's font.
+  _measureTextWidth(text) {
+    const str = text == null ? '' : String(text);
+    if (!str) return 0;
+    if (!this._measureCtx) {
+      const canvas = document.createElement('canvas');
+      this._measureCtx = canvas.getContext('2d');
+    }
+    const ctx = this._measureCtx;
+    if (!ctx) return str.length * 8; // crude fallback if canvas is unavailable
+    if (!this._measureFont) {
+      const cs = getComputedStyle(this.tableEl);
+      this._measureFont = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    }
+    ctx.font = this._measureFont;
+    let widest = 0;
+    for (const line of str.split('\n')) {
+      widest = Math.max(widest, ctx.measureText(line).width);
+    }
+    return widest;
   }
 
   selectCell(r, c, extend = false) {
@@ -901,7 +1054,7 @@ export class CSVEditor {
       const changed = val !== rawVal;
       this.updateCellValue(r, c, val);
       const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
-      tdCell.textContent = this.getDisplayValue(r, c);
+      tdCell.textContent = this.getCellDisplay(r, c);
       // Repaint the rest of the sheet so formulas depending on this cell update.
       this._refreshDisplayedValues(tdCell);
       const styleObj = this.styles[cellRef];
@@ -913,6 +1066,8 @@ export class CSVEditor {
       if (changed) {
         this._commit();
         this._scheduleChartRefresh({ r1: r, c1: c, r2: r, c2: c });
+        // Keep any widened columns sized to their (possibly new) contents.
+        if (this._hasExpandedCells()) this._applyColumnWidths();
       }
     };
 
@@ -1016,6 +1171,36 @@ export class CSVEditor {
     this.onNotify?.(`Wrap ${allWrapped ? 'off' : 'on'} for ${refs.length} cell${refs.length === 1 ? '' : 's'}`);
   }
 
+  // Like Wrap, but widens the column so the cell's text stays on one line
+  // instead of wrapping. Column width is shared, so the marker lives on the
+  // cell but the effect is per column.
+  toggleExpand() {
+    if (!this.selectedCell) return;
+    const { r1, c1, r2, c2 } = this._getSelectionRect();
+    const refs = [];
+    let allExpanded = true;
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
+        refs.push(cellRef);
+        if (!(this.styles[cellRef] && this.styles[cellRef].expand)) allExpanded = false;
+      }
+    }
+    for (const cellRef of refs) {
+      const styleObj = this.styles[cellRef] || {};
+      if (allExpanded) {
+        const { expand, ...rest } = styleObj;
+        if (Object.keys(rest).length) this.styles[cellRef] = rest;
+        else delete this.styles[cellRef];
+      } else {
+        this.styles[cellRef] = { ...styleObj, expand: true };
+      }
+    }
+    this.refreshGrid();
+    this._commit();
+    this.onNotify?.(`Expand ${allExpanded ? 'off' : 'on'} for ${refs.length} cell${refs.length === 1 ? '' : 's'}`);
+  }
+
   onColorChange(hexColor) {
     if (!this.selectedCell) return;
     const rVal = parseInt(hexColor.slice(1, 3), 16);
@@ -1034,6 +1219,37 @@ export class CSVEditor {
     this.refreshGrid();
     this._commit();
     this.onNotify?.(`Colored ${count} cell${count === 1 ? '' : 's'}`);
+  }
+
+  // "13,115,30" → "#0d731e" (for the colour input), or null when unparseable.
+  _rgbStringToHex(str) {
+    const parts = String(str).split(',').map(s => parseInt(s.trim(), 10));
+    if (parts.length !== 3 || parts.some(n => !Number.isFinite(n) || n < 0 || n > 255)) return null;
+    return '#' + parts.map(n => n.toString(16).padStart(2, '0')).join('');
+  }
+
+  clearColor() {
+    if (!this.selectedCell) return;
+    const { r1, c1, r2, c2 } = this._getSelectionRect();
+    let count = 0;
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
+        const styleObj = this.styles[cellRef];
+        if (!styleObj || !styleObj.color) continue;
+        const { color, ...rest } = styleObj;
+        if (Object.keys(rest).length) this.styles[cellRef] = rest;
+        else delete this.styles[cellRef];
+        count++;
+      }
+    }
+    if (!count) {
+      this.onNotify?.('No cell colour to clear');
+      return;
+    }
+    this.refreshGrid();
+    this._commit();
+    this.onNotify?.(`Cleared colour from ${count} cell${count === 1 ? '' : 's'}`);
   }
 
   updateCellValue(r, c, val) {
@@ -1071,7 +1287,7 @@ export class CSVEditor {
       if (cell === exceptCell) return;
       const r = parseInt(cell.getAttribute('data-r'));
       const c = parseInt(cell.getAttribute('data-c'));
-      cell.textContent = this.getDisplayValue(r, c);
+      cell.textContent = this.getCellDisplay(r, c);
     });
   }
 
@@ -1402,6 +1618,20 @@ export class CSVEditor {
       }
       return;
     }
+    // Formula bar: Enter drops the value into the cell and moves down (Tab
+    // moves right), returning focus to the grid. Shift reverses the direction.
+    if (formulaBar && (e.key === 'Enter' || e.key === 'Tab')) {
+      e.preventDefault();
+      if (this.selectedCell) {
+        const { r, c } = this.selectedCell;
+        this.updateCellValue(r, c, this.formulaInput.value);
+        this.formulaInput.blur();
+        const dr = e.key === 'Enter' ? (e.shiftKey ? -1 : 1) : 0;
+        const dc = e.key === 'Tab' ? (e.shiftKey ? -1 : 1) : 0;
+        this._moveSelection(dr, dc, false, true);
+      }
+      return;
+    }
     if (editing) return;
 
     if (mod && (e.key === 'z' || e.key === 'Z')) {
@@ -1451,6 +1681,27 @@ export class CSVEditor {
       return;
     }
 
+    // Enter/Tab move the selection like a spreadsheet: Enter down, Tab right,
+    // and their Shift variants the opposite way. This runs even on a blank
+    // cell, so it still advances (and commits the empty value) instead of
+    // letting the browser swallow the key.
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      // Leave real controls alone: Enter activates a button/link and Tab should
+      // walk the toolbar, not jump the grid selection.
+      const tag = e.target && e.target.tagName;
+      if (tag === 'BUTTON' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'A') return;
+      if (e.target && e.target.closest && e.target.closest('.modal-overlay')) return;
+      if (!this.selectedCell) return;
+      e.preventDefault();
+      this._closeCellMenu();
+      this._commitInlineEdit();
+      const dr = e.key === 'Enter' ? (e.shiftKey ? -1 : 1) : 0;
+      const dc = e.key === 'Tab' ? (e.shiftKey ? -1 : 1) : 0;
+      // Down/right past the edge grows the sheet, even when the cell is blank.
+      this._moveSelection(dr, dc, false, true);
+      return;
+    }
+
     const dirs = {
       ArrowUp: [-1, 0],
       ArrowDown: [1, 0],
@@ -1458,15 +1709,31 @@ export class CSVEditor {
       ArrowRight: [0, 1],
     };
     const d = dirs[e.key];
-    if (!d || !this.selectedCell) return;
+    if (!d) return;
     e.preventDefault();
-    const numRows = this.grid.length;
-    const numCols = this.grid[0] ? this.grid[0].length : 0;
-    let r = this.selectedCell.r + d[0];
-    let c = this.selectedCell.c + d[1];
+    this._moveSelection(d[0], d[1], e.shiftKey);
+  }
+
+  // Move the active cell by (dr, dc). extend grows the selection (Shift+arrow)
+  // instead of collapsing it. When expand is set, moving down/right past the
+  // last row/column appends one so the sheet grows (used by Enter and Tab).
+  _moveSelection(dr, dc, extend = false, expand = false) {
+    if (!this.selectedCell) return;
+    let numRows = this.grid.length;
+    let numCols = this.grid[0] ? this.grid[0].length : 0;
+    let r = this.selectedCell.r + dr;
+    let c = this.selectedCell.c + dc;
+
+    if (expand) {
+      if (r >= numRows) this.addRow();
+      if (c >= numCols) this.addCol();
+      numRows = this.grid.length;
+      numCols = this.grid[0] ? this.grid[0].length : 0;
+    }
+
     r = Math.max(0, Math.min(numRows - 1, r));
     c = Math.max(0, Math.min(numCols - 1, c));
-    this.selectCell(r, c, e.shiftKey);
+    this.selectCell(r, c, extend);
   }
 
   /** Native paste: the keyboard shortcut leaves the browser to fire this. */
@@ -2204,6 +2471,86 @@ export class CSVEditor {
     }
   }
 
+  // ----- Number display dialog ------------------------------------------
+  // Display-only formatting: the grid shows grouped/rounded numbers, but the
+  // stored value and the editor keep the raw text.
+
+  openNumberFormatDialog() {
+    if (!this.selectedCell) return;
+    this._commitInlineEdit();
+    this._closeCellMenu();
+    const rect = this._getSelectionRect();
+    this._numberFormatRect = rect;
+    const ref = this.rangeToString(rect);
+    const cellRef = `${this.colToName(this.selectedCell.c).toLowerCase()}${this.selectedCell.r + 1}`;
+    const style = this.styles[cellRef] || {};
+    const hasDecimals = style.decimals !== undefined && style.decimals !== null;
+
+    const html = `
+      <div class="csv-chart-header">
+        <h3>Number display</h3>
+        <button type="button" class="close-btn" id="numDialogClose" aria-label="Close">${icon('close')}</button>
+      </div>
+      <div class="csv-chart-body">
+        <p class="csv-chart-hint">Applies to ${ref}. Cells still store and edit the raw value.</p>
+        <label class="checkbox-label"><input type="checkbox" id="numCommas"${style.commas ? ' checked' : ''} /> Use commas for thousands</label>
+        <div class="input-group">
+          <label>Decimal places</label>
+          <input type="number" id="numDecimals" min="0" max="20" step="1"
+                 value="${hasDecimals ? style.decimals : ''}" placeholder="As typed" />
+        </div>
+      </div>
+      <div class="csv-chart-footer">
+        <button type="button" class="btn btn-outline" id="numClear">Clear</button>
+        <button type="button" class="btn btn-outline" id="numCancel">Cancel</button>
+        <button type="button" class="btn btn-primary" id="numApply">Apply</button>
+      </div>`;
+
+    const dialog = this._openDialogShell(html);
+    dialog.querySelector('#numDialogClose').addEventListener('click', () => this._closeChartDialog());
+    dialog.querySelector('#numCancel').addEventListener('click', () => this._closeChartDialog());
+    dialog.querySelector('#numClear').addEventListener('click', () => this._applyNumberFormat(null));
+    dialog.querySelector('#numApply').addEventListener('click', () => {
+      const commas = !!dialog.querySelector('#numCommas')?.checked;
+      const raw = (dialog.querySelector('#numDecimals')?.value || '').trim();
+      let decimals = raw === '' ? null : parseInt(raw, 10);
+      if (decimals !== null) decimals = Math.max(0, Math.min(20, decimals || 0));
+      this._applyNumberFormat({ commas, decimals });
+    });
+    dialog.querySelector('#numDecimals').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        dialog.querySelector('#numApply').click();
+      }
+    });
+    dialog.querySelector('#numDecimals').focus();
+  }
+
+  // Write the number-display format across the current selection. Pass null to
+  // clear it. Only the commas/decimals parts of each cell's style are touched.
+  _applyNumberFormat(format) {
+    if (!this.selectedCell) return;
+    const { r1, c1, r2, c2 } = this._numberFormatRect || this._getSelectionRect();
+    let count = 0;
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cellRef = `${this.colToName(c).toLowerCase()}${r + 1}`;
+        const styleObj = { ...(this.styles[cellRef] || {}) };
+        if (format && format.commas) styleObj.commas = true; else delete styleObj.commas;
+        if (format && format.decimals !== null && format.decimals !== undefined) styleObj.decimals = format.decimals;
+        else delete styleObj.decimals;
+        if (Object.keys(styleObj).length) this.styles[cellRef] = styleObj;
+        else delete this.styles[cellRef];
+        count++;
+      }
+    }
+    this._closeChartDialog();
+    this.refreshGrid();
+    this._commit();
+    const what = format ? 'Number display updated' : 'Number display cleared';
+    this.onNotify?.(`${what} for ${count} cell${count === 1 ? '' : 's'}`);
+  }
+
   _showChartError(msg) {
     const el = this._chartDialog?.querySelector('#chartError');
     if (!el) {
@@ -2300,6 +2647,25 @@ export class CSVEditor {
     for (let [cellRef, style] of Object.entries(this.styles)) {
       if (style.wrap) {
         lines.push(`<meta> wrap ${cellRef}`);
+      }
+    }
+
+    // Append meta expand markers: <meta> expand a2
+    for (let [cellRef, style] of Object.entries(this.styles)) {
+      if (style.expand) {
+        lines.push(`<meta> expand ${cellRef}`);
+      }
+    }
+
+    // Append meta number-display markers: <meta> commas a2 / <meta> decimals a2=2
+    for (let [cellRef, style] of Object.entries(this.styles)) {
+      if (style.commas) {
+        lines.push(`<meta> commas ${cellRef}`);
+      }
+    }
+    for (let [cellRef, style] of Object.entries(this.styles)) {
+      if (style.decimals !== undefined && style.decimals !== null) {
+        lines.push(`<meta> decimals ${cellRef}=${style.decimals}`);
       }
     }
 

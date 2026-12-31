@@ -78,13 +78,15 @@ function parseNumeric(input) {
 function parseDateValue(input) {
   const s = input.trim();
 
-  // ISO-ish: 2024-03-07 / 2024/3/7 (optionally with a time)
-  let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  // ISO-ish: 2024-03-07 / 2024/3/7 / 2024_3_7 (optionally with a time)
+  let m = s.match(/^(\d{4})[-/_](\d{1,2})[-/_](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
   if (m) return utcFromParts(+m[1], +m[2], +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
 
-  // US style: 3/7/2024 or 3-7-2024
-  m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
-  if (m) return utcFromParts(+m[3], +m[1], +m[2], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+  // US style: 3/7/2024, 3-7-2024 or 3_7_2024, with an optional 2-digit year
+  // (3/7/24, 12_4_25). Underscores and short years match spreadsheet exports
+  // that use file-friendly names.
+  m = s.match(/^(\d{1,2})[-/_](\d{1,2})[-/_](\d{4}|\d{2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (m) return utcFromParts(expandYear(+m[3]), +m[1], +m[2], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
 
   // Month-name forms ("7 Mar 2024", "March 7, 2024"). Require a 4-digit year
   // so bare words like "May" aren't silently treated as dates.
@@ -97,6 +99,13 @@ function parseDateValue(input) {
     }
   }
   return null;
+}
+
+// Two-digit years follow the common spreadsheet pivot: 00–68 → 2000s,
+// 69–99 → 1900s. Four-digit years pass through untouched.
+function expandYear(y) {
+  if (y >= 100) return y;
+  return y <= 68 ? 2000 + y : 1900 + y;
 }
 
 function utcFromParts(y, mo, d, h = 0, mi = 0, s = 0) {

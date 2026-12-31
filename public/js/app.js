@@ -356,6 +356,28 @@ class PDriveApp {
     }
   }
 
+  // Save a file to the browser's downloads, working online or from the
+  // offline cache. Uses a blob URL since the download route needs the auth
+  // header, which a plain navigation can't send.
+  async downloadNode(filePath) {
+    if (!filePath) return
+    try {
+      const response = await fileStore.downloadFile(filePath)
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filePath.split('/').pop() || 'download'
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      setTimeout(() => URL.revokeObjectURL(url), 10000)
+      this.showToast('Downloading…')
+    } catch (err) {
+      this.showToast('Download failed: ' + err.message)
+    }
+  }
+
   // ----- Favorites ---------------------------------------------------
   loadFavorites() {
     this.favorites = new Set()
@@ -1230,7 +1252,7 @@ class PDriveApp {
   // ----- Context Menu -----------------------------------------------
   async showContextMenu(node, x, y) {
     this.ctxTarget = node
-    for (const id of ['ctxFav', 'ctxCopyLink', 'ctxOffline']) {
+    for (const id of ['ctxFav', 'ctxCopyLink', 'ctxDownload', 'ctxOffline']) {
       document.getElementById(id).classList.toggle('hidden', node.isDirectory)
     }
     if (!node.isDirectory) {
@@ -1414,6 +1436,8 @@ class PDriveApp {
       if (!isDir) this.toggleFavorite(node.path)
     } else if (action === 'copylink') {
       if (!isDir) this.copyFileLink(node.path)
+    } else if (action === 'download') {
+      if (!isDir) await this.downloadNode(node.path)
     } else if (action === 'offline') {
       try {
         const alreadyOffline = await fileStore.isMarkedOffline(node.path)
